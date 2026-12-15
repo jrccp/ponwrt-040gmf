@@ -1,0 +1,84 @@
+#!/bin/sh
+# by wood 自用：daed / honk 切换（040GMF）
+# 两者都把 eBPF 挂到同一张网卡、都建 dae0 / daens，只能运行一个。
+# honk 的启动脚本只检查名叫 dae 的服务，不检查 daed；daed 的也不检查 honk → 统一用本脚本切换，
+# 不要在两个 LuCI 页面上各点一次"启动"。
+# 用法：dae-switch status | daed | honk | off
+
+AGH_DAED_UPSTREAM='tcp://127.0.0.1:1856'
+
+has_daed() { [ -x /etc/init.d/daed ]; }
+has_honk() { [ -x /etc/init.d/honk ] && [ -x /usr/bin/honk-core ]; }
+leftover() { ip link show dae0 >/dev/null 2>&1 || [ -e /run/netns/daens ]; }
+
+wait_clean() {
+	i=0
+	while leftover && [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done
+	if leftover; then
+		echo "dae0 / daens 还在（上一个没退干净）。不要继续启动另一个："
+		echo "  先执行 dae-switch off，再 reboot；重启后再执行 dae-switch daed 或 dae-switch honk"
+		exit 1
+	fi
+}
+
+stop_daed() {
+	has_daed || return 0
+	uci -q set daed.config.enabled='0'; uci -q commit daed
+	/etc/init.d/daed stop 2>/dev/null
+}
+
+stop_honk() {
+	has_honk || return 0
+	uci -q set honk.config.enabled='0'; uci -q commit honk
+	/etc/init.d/honk stop 2>/dev/null
+}
+
+agh_note() {
+	pidof AdGuardHome >/dev/null || return 0
+	case "$1" in
+	honk)
+		echo "提醒：AdGuard Home 的上游现在指向 daed 的 $AGH_DAED_UPSTREAM。honk 用的是它自己的默认 DNS 设置，"
+		echo "      不监听这个端口 → 请到 AGH → 设置 → DNS 设置 手动改上游，改完点应用。" ;;
+	daed)
+		echo "提醒：如果切 honk 时改过 AdGuard Home 的上游，请改回 $AGH_DAED_UPSTREAM。" ;;
+	off)
+		echo "提醒：daed 和 honk 都停了。AdGuard Home 的上游（$AGH_DAED_UPSTREAM）没人监听，全家 DNS 会失败，"
+		echo "      直到再执行 dae-switch daed 或 dae-switch honk。" ;;
+	esac
+}
+
+case "$1" in
+daed)
+	has_daed || { echo "没有安装 daed"; exit 1; }
+	if pidof honk-core >/dev/null; then stop_honk; wait_clean; else stop_honk; fi
+	uci set daed.config.enabled='1'; uci commit daed
+	/etc/init.d/daed enable
+	if pidof daed >/dev/null; then echo "daed 已在运行"; else /etc/init.d/daed start; fi
+	agh_note daed ;;
+honk)
+	if ! has_honk; then
+		echo "没有安装 honk（固件太大时 honk 会改成单独安装包）。安装：把产物 apk/ 里的"
+		echo "  honk-*.apk、luci-app-honk-*.apk 传到 /tmp，执行 apk add --allow-untrusted /tmp/honk-*.apk /tmp/luci-app-honk-*.apk"
+		exit 1
+	fi
+	if pidof daed >/dev/null; then stop_daed; wait_clean; else stop_daed; fi
+	uci set honk.config.enabled='1'; uci commit honk
+	/etc/init.d/honk enable
+	if pidof honk-core >/dev/null; then echo "honk 已在运行"; else /etc/init.d/honk start; fi
+	agh_note honk ;;
+off)
+	stop_daed; stop_honk; wait_clean
+	agh_note off ;;
+status|"")
+	echo "daed enabled=$(uci -q get daed.config.enabled)  honk enabled=$(uci -q get honk.config.enabled)"
+	if pidof daed >/dev/null; then echo "daed: 运行中"; else echo "daed: 未运行"; fi
+	if has_honk; then
+		if pidof honk-core >/dev/null; then echo "honk: 运行中"; else echo "honk: 未运行"; fi
+	else
+		echo "honk: 未安装"
+	fi
+	if leftover; then echo "dae0 / daens: 存在"; else echo "dae0 / daens: 无"; fi
+	netstat -lnt 2>/dev/null | grep -E ':(1856|2023|5353|9527) ' ;;
+*)
+	echo "用法: dae-switch status | daed | honk | off"; exit 1 ;;
+esac

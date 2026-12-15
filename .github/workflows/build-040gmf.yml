@@ -1,0 +1,225 @@
+# by wood 自用：PonWrt（XG-040G-MF，光口可用）+ daed / honk 二选一（内核 BTF）+ AdGuard Home + IPTV
+# 所有上游都锁定到具体提交；产物只放 Actions artifact，不发公开 Release；仓库里没有任何账号、密码、节点
+# 推到 GitHub 前把本文件放到 .github/workflows/build-040gmf.yml
+name: Build 040GMF PonWrt + daed + honk + AGH
+
+on:
+  workflow_dispatch:
+    inputs:
+      honk_in_image:
+        description: 'honk 编进固件（固件超 60 MB 时会自动改成安装包；取消勾选 = 直接只出安装包）'
+        type: boolean
+        default: true
+      agh_in_image:
+        description: 'AdGuard Home 编进固件（honk 改成安装包后仍超 60 MB 会自动改；取消勾选 = 直接只出安装包）'
+        type: boolean
+        default: true
+      geosite_tag:
+        description: 'Loyalsoldier/v2ray-rules-dat 的发布标签（填 latest 用最新）'
+        type: string
+        default: '202612142204'
+      geoip_tag:
+        description: 'Loyalsoldier/geoip 的发布标签（填 latest 用最新）'
+        type: string
+        default: '202612111518'
+
+permissions:
+  contents: read
+
+env:
+  PONWRT_REPO: https://github.com/pbs05/ponwrt.git
+  PONWRT_COMMIT: f6977f2947eb355b106470354feae3d14868fbdd   # 标签 snapshot-20261116
+  STOCK2UBI_URL: https://github.com/pbs05/an758x-stock2ubi/releases/download/v0.1.14/an758x-stock2ubi
+  STOCK2UBI_SHA256: a4e08ab8df5c0f12e314b885ab2280b19cd702fe0d371e8fe5fb20b466334f41
+  UBOOT_BASE: https://github.com/pbs05/uboot-an758x/releases/download/v2026.07-4
+  UBOOT_PRELOADER_SHA256: aa26a6cde89d6f091514d0f4732a02d8549219b43de4150d7cf77cebe97f26e2
+  UBOOT_FIP_SHA256: f9516ac66d899ddffcf0392a614e60274f407aa4cb8aec5dc7b2ae8be9cfc5c4
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 PonWrt release.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: 拉取 PonWrt（锁定提交）
+        run: |
+          git init openwrt
+          cd openwrt
+          git remote add origin "$PONWRT_REPO"
+          git fetch --depth 1 origin "$PONWRT_COMMIT"
+          git checkout FETCH_HEAD
+          git log -1 --format='ponwrt %H %ci %s'
+
+      - name: 恢复下载缓存
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            040gmf-dl-
+
+      - name: 软件源（全部锁定提交）
+        run: |
+          cp feeds.conf openwrt/feeds.conf
+          cd openwrt
+          ./scripts/feeds update -a
+          # 核对每个源确实停在 feeds.conf 写的提交
+          while read -r type name url; do
+            [ "$type" = "src-git" ] || continue
+            want="${url##*^}"
+            got="$(git -C "feeds/$name" rev-parse HEAD)"
+            echo "$name want=$want got=$got"
+            [ "$want" = "$got" ] || { echo "软件源 $name 提交不对"; exit 1; }
+          done < feeds.conf
+          # 先装 daede 源并强制覆盖同名包（daed），再装其余
+          ./scripts/feeds install -a -f -p daede
+          ./scripts/feeds install -a
+
+      - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse）
+        run: |
+          mkdir -p openwrt/package/wood
+          cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse openwrt/package/wood/
+          # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
+          chmod 755 openwrt/package/wood/honk/files/honk.init \
+                    openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
+          ls -lR openwrt/package/wood | head -60
+
+      - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
+        run: |
+          cd openwrt
+          ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
+          cat ../configs/040gmf-dae.config >> .config
+          if [ "${{ inputs.agh_in_image }}" != "true" ]; then
+            echo 'CONFIG_PACKAGE_adguardhome=m' >> .config
+          fi
+          if [ "${{ inputs.honk_in_image }}" != "true" ]; then
+            echo 'CONFIG_PACKAGE_honk=m' >> .config
+            echo 'CONFIG_PACKAGE_luci-app-honk=m' >> .config
+          fi
+          make defconfig
+          grep -E '^(# )?CONFIG_(TARGET_DEVICE_airoha|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_KPROBES|KERNEL_XDP_SOCKETS|USE_LLVM_HOST|PACKAGE_daed|PACKAGE_luci-app-daede|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_adguardhome|PACKAGE_luci-app-iptv)[_=a-zA-Z0-9-]*( |=)' .config
+
+      - name: rootfs 覆盖文件（首启脚本 + Loyalsoldier geo 数据）
+        run: |
+          mkdir -p openwrt/files
+          cp -a files/. openwrt/files/
+          chmod +x openwrt/files/etc/uci-defaults/99-wood-040gmf openwrt/files/usr/sbin/dae-switch
+          mkdir -p openwrt/files/usr/share/v2ray
+          cd openwrt/files/usr/share/v2ray
+          GS="${{ inputs.geosite_tag }}"
+          GI="${{ inputs.geoip_tag }}"
+          url() { if [ "$2" = latest ]; then echo "https://github.com/Loyalsoldier/$1/releases/latest/download/$3"; else echo "https://github.com/Loyalsoldier/$1/releases/download/$2/$3"; fi; }
+          curl -fsSL --retry 3 -o geosite.dat        "$(url v2ray-rules-dat "$GS" geosite.dat)"
+          curl -fsSL --retry 3 -o geosite.dat.sha256 "$(url v2ray-rules-dat "$GS" geosite.dat.sha256sum)"
+          curl -fsSL --retry 3 -o geoip.dat          "$(url geoip "$GI" geoip-only-cn-private.dat)"
+          curl -fsSL --retry 3 -o geoip.dat.sha256   "$(url geoip "$GI" geoip-only-cn-private.dat.sha256sum)"
+          GS_SUM=$(sha256sum geosite.dat | cut -d' ' -f1)
+          GI_SUM=$(sha256sum geoip.dat | cut -d' ' -f1)
+          [ "$GS_SUM" = "$(cut -d' ' -f1 geosite.dat.sha256)" ] || { echo "geosite 和发布页的 sha256 不一致"; exit 1; }
+          [ "$GI_SUM" = "$(cut -d' ' -f1 geoip.dat.sha256)" ]   || { echo "geoip 和发布页的 sha256 不一致"; exit 1; }
+          # 默认标签再对一次文档里记下的值
+          [ "$GS" != 202612142204 ] || [ "$GS_SUM" = 338ee3a952623c7e8d62e59ee1076bb43f645a124fac749a8e0e66d8687ba196 ] || { echo "geosite 和文档记录不一致"; exit 1; }
+          [ "$GI" != 202612111518 ] || [ "$GI_SUM" = e0c0f181e5ecea6e9d8cdf35ed555d30ee0da1d80502e5ee69c89c814d5b9da5 ] || { echo "geoip 和文档记录不一致"; exit 1; }
+          rm -f ./*.sha256
+          ls -l
+          sha256sum ./*.dat | tee "$GITHUB_WORKSPACE/geodata-sha256.txt"
+          echo "geosite_tag=$GS geoip_tag=$GI" >> "$GITHUB_WORKSPACE/geodata-sha256.txt"
+
+      - name: 下载源码包
+        run: |
+          cd openwrt
+          mkdir -p dl
+          # 上游删了旧源码包时的后路：把以前产物里 source-backup/ 的文件放进仓库 dl-backup/ 目录
+          if [ -d ../dl-backup ]; then cp -n ../dl-backup/* dl/ 2>/dev/null || true; ls -l dl | head; fi
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -delete
+
+      - name: 编译
+        run: |
+          cd openwrt
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: 固件超过 60 MB 时自动瘦身（honk → 安装包，再不行 AGH → 安装包；只重新打包）
+        run: |
+          cd openwrt
+          sh ../scripts/fit-size.sh ../image-content.txt
+
+      - name: 自检（不过就不上传）
+        run: |
+          cd openwrt
+          AGH_IN_IMAGE="${{ inputs.agh_in_image }}" HONK_IN_IMAGE="${{ inputs.honk_in_image }}" sh ../scripts/check-build.sh
+
+      - name: 下载刷机用的上游文件并校验
+        run: |
+          mkdir -p flash-tools
+          cd flash-tools
+          curl -fsSL --retry 3 -o an758x-stock2ubi "$STOCK2UBI_URL"
+          curl -fsSL --retry 3 -o an7583-nokia-xg-040g-mf-preloader.bin   "$UBOOT_BASE/an7583-nokia-xg-040g-mf-preloader.bin"
+          curl -fsSL --retry 3 -o an7583-nokia-xg-040g-mf-bl31-u-boot.fip "$UBOOT_BASE/an7583-nokia-xg-040g-mf-bl31-u-boot.fip"
+          printf '%s  %s\n' \
+            "$STOCK2UBI_SHA256"       an758x-stock2ubi \
+            "$UBOOT_PRELOADER_SHA256" an7583-nokia-xg-040g-mf-preloader.bin \
+            "$UBOOT_FIP_SHA256"       an7583-nokia-xg-040g-mf-bl31-u-boot.fip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: 汇总产物
+        run: |
+          OUT=openwrt/bin/targets/airoha/an7583
+          mkdir -p release/firmware release/apk release/build-info
+          # 只要刷机用的 sysupgrade.itb。不放：initramfs 恢复镜像（刷机用不到，私有仓库 artifact 空间小）；
+          # PonWrt 自己的 -ubi-preloader.bin / -ubi-bl31-uboot.fip（主线 U-Boot，不带网页恢复，刷机用 flash-tools/ 里的）
+          find "$OUT" -maxdepth 1 -type f -name '*nokia_xg-040g-mf-ubi*' \
+               ! -name '*initramfs*' ! -name '*preloader*' ! -name '*.fip' -exec cp {} release/firmware/ \;
+          (cd release/firmware && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
+          cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
+          cp openwrt/.config release/build-info/build.config
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt release/build-info/
+          # 以后单独重装 / 降级用的安装包（不放 v2ray-geo*：那是 v2fly 版数据，装了会盖掉 Loyalsoldier 版）
+          find openwrt/bin/packages -type f \( -name 'daed-*.apk' -o -name 'luci-app-daede-*.apk' \
+               -o -name 'adguardhome-*.apk' -o -name 'honk-*.apk' -o -name 'luci-app-honk-*.apk' \
+               -o -name 'luci-lib-daeuniverse-*.apk' -o -name 'luci-i18n-daeuniverse-*.apk' \) -exec cp {} release/apk/ \;
+          (cd release/apk && ls -l && sha256sum ./* > SHA256SUMS.txt)
+          cp -a flash-tools release/
+          # daed 源码包放在 kenzok8 的一个滚动发布里，旧文件可能被删 → 留一份
+          mkdir -p release/source-backup
+          cp openwrt/dl/daed-src-*.tar.gz release/source-backup/ 2>/dev/null || true
+          find release -type f | sort
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-ponwrt-daed-honk-agh
+          path: release/
+          if-no-files-found: error
+          retention-days: 7

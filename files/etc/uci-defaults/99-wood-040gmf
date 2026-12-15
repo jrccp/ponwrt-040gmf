@@ -1,0 +1,48 @@
+#!/bin/sh
+# by wood 自用：040GMF 首次开机脚本
+# 第一次安装时：daed、honk 都不启动；打开软/硬件流量卸载；AdGuard Home 工作目录放闪存
+# 以后保留配置升级固件时：上面这些都不动（用 /etc/wood-040gmf.done 标记，sysupgrade 会保留它），只更新固件标签
+# 任何时候都不改网络、不写 PPPoE、不写 PON 注册信息
+LOG=/root/wood-040gmf-firstboot.log
+MARK=/etc/wood-040gmf.done
+echo "$(date '+%F %T') 99-wood-040gmf start" >> "$LOG"
+
+if [ ! -f "$MARK" ]; then
+	# 1) daed、honk 首次开机都不接管流量（两个只能运行一个，用 dae-switch 选）
+	if [ -f /etc/config/daed ]; then
+		uci -q set daed.config.enabled='0'
+		uci -q commit daed
+	fi
+	if [ -f /etc/config/honk ]; then
+		uci -q set honk.config.enabled='0'
+		uci -q commit honk
+	fi
+
+	# 2) 软件 / 硬件流量卸载都开：这颗 CPU 只有双核 1.2 GHz，不开硬件卸载跑不到 2.5G
+	#    daed 在连接开头就决定直连还是代理；代理连接进 daed 自己的进程，不会被卸载；
+	#    只有已判为直连的连接会交给硬件转发。和 daed 一起用目前没人公开验证过，按方案第七节实测
+	#    出问题时关掉硬件卸载：uci set firewall.@defaults[0].flow_offloading_hw='0'; uci commit firewall; /etc/init.d/firewall reload
+	uci -q set firewall.@defaults[0].flow_offloading='1'
+	uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+	uci -q commit firewall
+
+	# 3) AdGuard Home 工作目录放闪存：过滤规则、统计重启后保留
+	#    （包默认是 /var/lib/adguardhome，内存盘，重启清空）；查询日志按混合方式只留内存：
+	#    迁移配置时在 adguardhome.yaml 里设 querylog.file_enabled: false。AGH 本身保持包默认的关闭状态
+	if [ -f /etc/config/adguardhome ]; then
+		uci -q set adguardhome.config.work_dir='/etc/adguardhome/data'
+		uci -q commit adguardhome
+	fi
+
+	date '+%F %T' > "$MARK"
+	echo "$(date '+%F %T') first install: defaults applied" >> "$LOG"
+else
+	echo "$(date '+%F %T') upgrade with kept settings: defaults left alone" >> "$LOG"
+fi
+
+# 4) 固件标签（每次都更新）
+. /etc/openwrt_release 2>/dev/null
+echo "by wood 自用 · 040GMF PonWrt + daed / honk + AGH · ${DISTRIB_REVISION:-unknown}" > /etc/wood-firmware-label
+
+echo "$(date '+%F %T') 99-wood-040gmf done" >> "$LOG"
+exit 0
