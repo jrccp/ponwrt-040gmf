@@ -6,6 +6,7 @@
 #   第 2 段：取出缓存接着编（最多 300 分钟）→ 再存一次（第 1 段已编完就跳过）
 #   第 3 段：取出缓存编完 → 瘦身、自检、打包上传
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
+# 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（单个缓存上限 10 GB）
 name: Build 040GMF PonWrt + daed + honk + AGH
 
 on:
@@ -56,7 +57,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
                       /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
-                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm || true
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /mnt/swapfile /swapfile 2>/dev/null || true
           sudo docker image prune -a -f >/dev/null 2>&1 || true
           sudo apt-get clean
           df -h /
@@ -194,6 +199,11 @@ jobs:
           fi
           df -h /
 
+      - name: 看一下要保存的大小
+        run: |
+          du -sh openwrt openwrt/dl openwrt/build_dir openwrt/staging_dir 2>/dev/null || true
+          df -h /
+
       - name: 保存编译进度（整个 openwrt 目录）
         uses: actions/cache/save@v4
         with:
@@ -216,7 +226,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
                       /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
-                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm || true
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /mnt/swapfile /swapfile 2>/dev/null || true
           sudo docker image prune -a -f >/dev/null 2>&1 || true
           sudo apt-get clean
           df -h /
@@ -276,6 +290,11 @@ jobs:
           fi
           df -h /
 
+      - name: 看一下要保存的大小
+        run: |
+          du -sh openwrt openwrt/dl openwrt/build_dir openwrt/staging_dir 2>/dev/null || true
+          df -h /
+
       - name: 保存编译进度（整个 openwrt 目录）
         uses: actions/cache/save@v4
         with:
@@ -298,7 +317,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
                       /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
-                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm || true
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /mnt/swapfile /swapfile 2>/dev/null || true
           sudo docker image prune -a -f >/dev/null 2>&1 || true
           sudo apt-get clean
           df -h /
