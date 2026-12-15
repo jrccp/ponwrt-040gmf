@@ -1,6 +1,11 @@
 # by wood 自用：PonWrt（XG-040G-MF，光口可用）+ daed / honk 二选一（内核 BTF）+ AdGuard Home + IPTV
 # 所有上游都锁定到具体提交；产物只放 Actions artifact，不发公开 Release；仓库里没有任何账号、密码、节点
 # 推到 GitHub 前把本文件放到 .github/workflows/build-040gmf.yml
+# 私有仓库的 GitHub 编译机只有 2 核，一个任务最多 6 小时编不完 → 分三段：
+#   第 1 段：准备 + 编译（最多 280 分钟）→ 把整个 openwrt 目录存进缓存
+#   第 2 段：取出缓存接着编（最多 300 分钟）→ 再存一次（第 1 段已编完就跳过）
+#   第 3 段：取出缓存编完 → 瘦身、自检、打包上传
+# 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 name: Build 040GMF PonWrt + daed + honk + AGH
 
 on:
@@ -36,9 +41,13 @@ env:
   UBOOT_FIP_SHA256: f9516ac66d899ddffcf0392a614e60274f407aa4cb8aec5dc7b2ae8be9cfc5c4
 
 jobs:
-  build:
+  stage1:
+    name: 第 1 段：准备 + 编译
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.make.outputs.done }}
+      tree_key: 040gmf-tree-${{ github.run_id }}-s1
     steps:
       - name: 检出本仓库
         uses: actions/checkout@v4
@@ -164,10 +173,174 @@ jobs:
           make download -j8 || make download -j1 V=s
           find dl -size -1024c -delete
 
-      - name: 编译
+      - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
+        id: make
         run: |
           cd openwrt
-          make -j"$(nproc)" || make -j1 V=s
+          set +e
+          timeout --signal=TERM 280m make -j"$(($(nproc) + 1))"
+          rc=$?
+          set -e
+          echo "make 返回 $rc"
+          if [ "$rc" = 0 ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" = 124 ]; then
+            echo "到点，保存进度给下一段"
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "编译出错，单线程重跑一次看详细错误"
+            make -j1 V=s
+            exit 1
+          fi
+          df -h /
+
+      - name: 保存编译进度（整个 openwrt 目录）
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt
+            geodata-sha256.txt
+          key: 040gmf-tree-${{ github.run_id }}-s1
+
+  stage2:
+    name: 第 2 段：接着编译
+    needs: stage1
+    if: needs.stage1.outputs.done != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.make.outputs.done }}
+      tree_key: 040gmf-tree-${{ github.run_id }}-s2
+    steps:
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 PonWrt release.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: 取出上一段的编译进度
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            geodata-sha256.txt
+          key: ${{ needs.stage1.outputs.tree_key }}
+          fail-on-cache-miss: true
+
+      - name: 看一下取出来的目录
+        run: |
+          du -sh openwrt 2>/dev/null || true
+          ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
+          df -h /
+
+      - name: 编译（第 2 段，最多 300 分钟，到点保存进度）
+        id: make
+        run: |
+          cd openwrt
+          set +e
+          timeout --signal=TERM 300m make -j"$(($(nproc) + 1))"
+          rc=$?
+          set -e
+          echo "make 返回 $rc"
+          if [ "$rc" = 0 ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" = 124 ]; then
+            echo "到点，保存进度给下一段"
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "编译出错，单线程重跑一次看详细错误"
+            make -j1 V=s
+            exit 1
+          fi
+          df -h /
+
+      - name: 保存编译进度（整个 openwrt 目录）
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt
+            geodata-sha256.txt
+          key: 040gmf-tree-${{ github.run_id }}-s2
+
+  stage3:
+    name: 第 3 段：编完、瘦身、自检、上传
+    needs: [stage1, stage2]
+    if: always() && needs.stage1.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 PonWrt release.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: 取出上一段的编译进度
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            geodata-sha256.txt
+          key: ${{ needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
+          fail-on-cache-miss: true
+
+      - name: 看一下取出来的目录
+        run: |
+          du -sh openwrt 2>/dev/null || true
+          ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
+          df -h /
+
+      - name: 编译（第 3 段：编完）
+        run: |
+          cd openwrt
+          make -j"$(($(nproc) + 1))" || make -j1 V=s
 
       - name: 固件超过 60 MB 时自动瘦身（honk → 安装包，再不行 AGH → 安装包；只重新打包）
         run: |
