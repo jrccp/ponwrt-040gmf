@@ -8,6 +8,7 @@ FAIL=0
 AGH_IN_IMAGE=${AGH_IN_IMAGE:-true}
 HONK_IN_IMAGE=${HONK_IN_IMAGE:-true}
 HONK_CORE_SHA256=10938a3f3602cafb71258429ae42a87fca3165258ce38b03f3624e0641ce2d9f
+AGH_BIN_SHA256=49f6fa9e406156c74f9f2c76e45c9a9cde05d07f69bae5d3343541e034c30a92
 ok()   { echo "  [OK]   $*"; }
 bad()  { echo "  [FAIL] $*"; FAIL=1; }
 note() { echo "  [NOTE] $*"; }
@@ -102,7 +103,14 @@ if [ -n "$ROOT" ]; then
 	[ -x "$ROOT/usr/sbin/dae-switch" ] && ok "dae-switch 在且可执行" || bad "缺少 /usr/sbin/dae-switch 或不可执行"
 	[ -x "$ROOT/usr/libexec/daeuniverse-pkg" ] && ok "daeuniverse-pkg 可执行" || bad "缺少 /usr/libexec/daeuniverse-pkg 或不可执行"
 	if [ "$AGH" = y ]; then
-		[ -x "$ROOT/usr/bin/AdGuardHome" ] && ok "AdGuardHome 在固件里" || bad "固件里没有 /usr/bin/AdGuardHome"
+		if [ -x "$ROOT/usr/bin/AdGuardHome" ] && [ "$(sha256sum "$ROOT/usr/bin/AdGuardHome" | cut -d' ' -f1)" = "$AGH_BIN_SHA256" ]; then
+			ok "AdGuardHome 在固件里，sha256 和官方 v1.0.2 arm64 程序一致"
+		else
+			bad "固件里没有 /usr/bin/AdGuardHome 或 sha256 不对"
+		fi
+		for f in etc/init.d/adguardhome etc/config/adguardhome etc/capabilities/adguardhome.json; do
+			[ -f "$ROOT/$f" ] && ok "有 /$f" || bad "缺少 /$f"
+		done
 	fi
 	if [ "$HONK" = y ]; then
 		if [ -x "$ROOT/usr/bin/honk-core" ] && [ "$(sha256sum "$ROOT/usr/bin/honk-core" | cut -d' ' -f1)" = "$HONK_CORE_SHA256" ]; then

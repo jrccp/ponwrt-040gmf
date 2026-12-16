@@ -61,8 +61,7 @@ jobs:
                       /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
                       /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
                       /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
-          sudo swapoff -a 2>/dev/null || true
-          sudo rm -f /mnt/swapfile /swapfile 2>/dev/null || true
+          free -h
           sudo docker image prune -a -f >/dev/null 2>&1 || true
           sudo apt-get clean
           df -h /
@@ -120,10 +119,16 @@ jobs:
           ./scripts/feeds install -a -f -p daede
           ./scripts/feeds install -a
 
-      - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse）
+      - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse、adguardhome 官方程序版）
         run: |
           mkdir -p openwrt/package/wood
-          cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse openwrt/package/wood/
+          cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse packages/adguardhome openwrt/package/wood/
+          # AGH 用官方编好的程序（packages/adguardhome），不用源里从源码编的包；
+          # 服务脚本、UCI 等照用源里（packages 提交 1b1c520）的 files/
+          cd openwrt
+          ./scripts/feeds uninstall adguardhome
+          cp -a feeds/packages/net/adguardhome/files package/wood/adguardhome/
+          cd ..
           # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
           chmod 755 openwrt/package/wood/honk/files/honk.init \
                     openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
@@ -184,8 +189,8 @@ jobs:
         run: |
           cd openwrt
           set +e
-          timeout --signal=TERM 280m make -j"$(($(nproc) + 1))"
-          rc=$?
+          timeout --signal=TERM 280m make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
           set -e
           echo "make 返回 $rc"
           if [ "$rc" = 0 ]; then
@@ -194,8 +199,7 @@ jobs:
             echo "到点，保存进度给下一段"
             echo "done=false" >> "$GITHUB_OUTPUT"
           else
-            echo "编译出错，单线程重跑一次看详细错误"
-            make -j1 V=s
+            sh ../scripts/show-failed.sh ../make-output.txt
             exit 1
           fi
           df -h /
@@ -212,6 +216,7 @@ jobs:
             openwrt
             !openwrt/dl
             !openwrt/tmp/go-build
+            !openwrt/logs
             geodata-sha256.txt
           key: 040gmf-tree-${{ github.run_id }}-s1
 
@@ -225,6 +230,9 @@ jobs:
       done: ${{ steps.make.outputs.done }}
       tree_key: 040gmf-tree-${{ github.run_id }}-s2
     steps:
+      - name: 检出本仓库（要用 scripts/）
+        uses: actions/checkout@v4
+
       - name: 清理磁盘空间
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
@@ -232,8 +240,7 @@ jobs:
                       /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
                       /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
                       /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
-          sudo swapoff -a 2>/dev/null || true
-          sudo rm -f /mnt/swapfile /swapfile 2>/dev/null || true
+          free -h
           sudo docker image prune -a -f >/dev/null 2>&1 || true
           sudo apt-get clean
           df -h /
@@ -264,6 +271,7 @@ jobs:
             openwrt
             !openwrt/dl
             !openwrt/tmp/go-build
+            !openwrt/logs
             geodata-sha256.txt
           key: ${{ needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
@@ -296,8 +304,8 @@ jobs:
         run: |
           cd openwrt
           set +e
-          timeout --signal=TERM 300m make -j"$(($(nproc) + 1))"
-          rc=$?
+          timeout --signal=TERM 300m make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
           set -e
           echo "make 返回 $rc"
           if [ "$rc" = 0 ]; then
@@ -306,8 +314,7 @@ jobs:
             echo "到点，保存进度给下一段"
             echo "done=false" >> "$GITHUB_OUTPUT"
           else
-            echo "编译出错，单线程重跑一次看详细错误"
-            make -j1 V=s
+            sh ../scripts/show-failed.sh ../make-output.txt
             exit 1
           fi
           df -h /
@@ -324,6 +331,7 @@ jobs:
             openwrt
             !openwrt/dl
             !openwrt/tmp/go-build
+            !openwrt/logs
             geodata-sha256.txt
           key: 040gmf-tree-${{ github.run_id }}-s2
 
@@ -344,8 +352,7 @@ jobs:
                       /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
                       /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
                       /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
-          sudo swapoff -a 2>/dev/null || true
-          sudo rm -f /mnt/swapfile /swapfile 2>/dev/null || true
+          free -h
           sudo docker image prune -a -f >/dev/null 2>&1 || true
           sudo apt-get clean
           df -h /
@@ -376,6 +383,7 @@ jobs:
             openwrt
             !openwrt/dl
             !openwrt/tmp/go-build
+            !openwrt/logs
             geodata-sha256.txt
           key: ${{ needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
@@ -406,7 +414,14 @@ jobs:
       - name: 编译（第 3 段：编完）
         run: |
           cd openwrt
-          make -j"$(($(nproc) + 1))" || make -j1 V=s
+          set +e
+          make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != 0 ]; then
+            sh ../scripts/show-failed.sh ../make-output.txt
+            exit 1
+          fi
 
       - name: 固件超过 60 MB 时自动瘦身（honk → 安装包，再不行 AGH → 安装包；只重新打包）
         run: |
