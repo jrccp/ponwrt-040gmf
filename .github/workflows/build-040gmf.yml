@@ -6,7 +6,8 @@
 #   第 2 段：取出缓存接着编（最多 300 分钟）→ 再存一次（第 1 段已编完就跳过）
 #   第 3 段：取出缓存编完 → 瘦身、自检、打包上传
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
-# 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（单个缓存上限 10 GB）
+# 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
+# 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
 name: Build 040GMF PonWrt + daed + honk + AGH
 
 on:
@@ -94,8 +95,8 @@ jobs:
           git checkout FETCH_HEAD
           git log -1 --format='ponwrt %H %ci %s'
 
-      - name: 恢复下载缓存
-        uses: actions/cache@v4
+      - name: 恢复下载缓存（只取不存：存的话会把同一次运行的编译进度挤出缓存）
+        uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
           key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
@@ -201,7 +202,7 @@ jobs:
 
       - name: 看一下要保存的大小
         run: |
-          du -sh openwrt openwrt/dl openwrt/build_dir openwrt/staging_dir 2>/dev/null || true
+          for d in openwrt openwrt/dl openwrt/tmp/go-build openwrt/build_dir openwrt/staging_dir openwrt/bin; do du -sh "$d" 2>/dev/null; done
           df -h /
 
       - name: 保存编译进度（整个 openwrt 目录）
@@ -209,6 +210,8 @@ jobs:
         with:
           path: |
             openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
             geodata-sha256.txt
           key: 040gmf-tree-${{ github.run_id }}-s1
 
@@ -259,6 +262,8 @@ jobs:
         with:
           path: |
             openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
             geodata-sha256.txt
           key: ${{ needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
@@ -268,6 +273,23 @@ jobs:
           du -sh openwrt 2>/dev/null || true
           ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
           df -h /
+
+      - name: 取回源码包（编译进度里不含 dl 目录）
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            040gmf-dl-
+
+      - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
+        run: |
+          cd openwrt
+          mkdir -p dl
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -type f -delete
+          find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
+          du -sh dl
 
       - name: 编译（第 2 段，最多 300 分钟，到点保存进度）
         id: make
@@ -292,7 +314,7 @@ jobs:
 
       - name: 看一下要保存的大小
         run: |
-          du -sh openwrt openwrt/dl openwrt/build_dir openwrt/staging_dir 2>/dev/null || true
+          for d in openwrt openwrt/dl openwrt/tmp/go-build openwrt/build_dir openwrt/staging_dir openwrt/bin; do du -sh "$d" 2>/dev/null; done
           df -h /
 
       - name: 保存编译进度（整个 openwrt 目录）
@@ -300,6 +322,8 @@ jobs:
         with:
           path: |
             openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
             geodata-sha256.txt
           key: 040gmf-tree-${{ github.run_id }}-s2
 
@@ -350,6 +374,8 @@ jobs:
         with:
           path: |
             openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
             geodata-sha256.txt
           key: ${{ needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
@@ -359,6 +385,23 @@ jobs:
           du -sh openwrt 2>/dev/null || true
           ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
           df -h /
+
+      - name: 取回源码包（编译进度里不含 dl 目录）
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            040gmf-dl-
+
+      - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
+        run: |
+          cd openwrt
+          mkdir -p dl
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -type f -delete
+          find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
+          du -sh dl
 
       - name: 编译（第 3 段：编完）
         run: |
