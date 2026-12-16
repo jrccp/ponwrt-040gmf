@@ -181,8 +181,13 @@ jobs:
           mkdir -p dl
           # 上游删了旧源码包时的后路：把以前产物里 source-backup/ 的文件放进仓库 dl-backup/ 目录
           if [ -d ../dl-backup ]; then cp -n ../dl-backup/* dl/ 2>/dev/null || true; ls -l dl | head; fi
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
           make download -j8 || make download -j1 V=s
-          find dl -size -1024c -delete
+          # 只删 dl 顶层下载失败留下的小文件。不能递归删：会删掉 dl/go-mod-cache 里不到 1 KB 的 .go 文件，
+          # 12-16 运行 #4（AGH）、#6（daed）就是这样编译失败的
+          find dl -maxdepth 1 -type f -size -1024c -delete
 
       - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
         id: make
@@ -294,8 +299,11 @@ jobs:
         run: |
           cd openwrt
           mkdir -p dl
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
           make download -j8 || make download -j1 V=s
-          find dl -size -1024c -type f -delete
+          find dl -maxdepth 1 -type f -size -1024c -delete
           find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
           du -sh dl
 
@@ -406,8 +414,11 @@ jobs:
         run: |
           cd openwrt
           mkdir -p dl
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
           make download -j8 || make download -j1 V=s
-          find dl -size -1024c -type f -delete
+          find dl -maxdepth 1 -type f -size -1024c -delete
           find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
           du -sh dl
 
