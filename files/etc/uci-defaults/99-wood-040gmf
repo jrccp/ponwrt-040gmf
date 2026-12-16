@@ -1,6 +1,6 @@
 #!/bin/sh
 # by wood 自用：040GMF 首次开机脚本
-# 第一次安装时：daed、honk 都不启动；打开软/硬件流量卸载；AdGuard Home 工作目录放闪存
+# 第一次安装时：daed、honk 都不启动；打开软/硬件流量卸载；AdGuard Home 工作目录放闪存；网页主题用 Vantage
 # 以后保留配置升级固件时：上面这些都不动（用 /etc/wood-040gmf.done 标记，sysupgrade 会保留它），只更新固件标签
 # 任何时候都不改网络、不写 PPPoE、不写 PON 注册信息
 LOG=/root/wood-040gmf-firstboot.log
@@ -34,13 +34,19 @@ if [ ! -f "$MARK" ]; then
 		uci -q commit adguardhome
 	fi
 
+	# 4) 网页主题用 Vantage（和 .231 一样）；Argon、Bootstrap 还在，可在「系统 → 系统 → 语言和界面」换
+	if [ -n "$(uci -q get luci.themes.Vantage)" ]; then
+		uci -q set luci.main.mediaurlbase='/luci-static/vantage'
+		uci -q commit luci
+	fi
+
 	date '+%F %T' > "$MARK"
 	echo "$(date '+%F %T') first install: defaults applied" >> "$LOG"
 else
 	echo "$(date '+%F %T') upgrade with kept settings: defaults left alone" >> "$LOG"
 fi
 
-# 4) 固件标签（每次都更新）
+# 5) 固件标签（每次都更新）
 . /etc/openwrt_release 2>/dev/null
 echo "by wood 自用 · 040GMF PonWrt + daed / honk + AGH · ${DISTRIB_REVISION:-unknown}" > /etc/wood-firmware-label
 

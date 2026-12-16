@@ -39,6 +39,8 @@ for want in \
 	'CONFIG_PACKAGE_ppp-mod-pppoe=y' \
 	'CONFIG_PACKAGE_kmod-nft-offload=y' \
 	'CONFIG_PACKAGE_airoha-an7583-npu-firmware=y' \
+	'CONFIG_PACKAGE_luci-theme-vantage=y' \
+	'CONFIG_PACKAGE_luci-app-vantage=y' \
 	'# CONFIG_PACKAGE_kmod-sched-cake is not set' \
 	'# CONFIG_PACKAGE_miniupnpd-nftables is not set'
 do
@@ -125,7 +127,7 @@ if [ -n "$ROOT" ]; then
 	# 本机专属的包（PonWrt 按设备单独装，.config 里是 =m，要到 rootfs 里核对）
 	DB="$ROOT/lib/apk/db/installed"
 	if [ -f "$DB" ]; then
-		PKGS="kmod-phy-airoha-en8811h airoha-en8811h-firmware kmod-airoha-en7572 kmod-airoha-xpon airoha-pond airoha-ponctl airoha-an7583-npu-firmware kmod-usb3 daed luci-app-daede kmod-nft-queue kmod-nfnetlink-queue luci-lib-daeuniverse luci-app-iptv"
+		PKGS="kmod-phy-airoha-en8811h airoha-en8811h-firmware kmod-airoha-en7572 kmod-airoha-xpon airoha-pond airoha-ponctl airoha-an7583-npu-firmware kmod-usb3 daed luci-app-daede kmod-nft-queue kmod-nfnetlink-queue luci-lib-daeuniverse luci-app-iptv luci-theme-vantage luci-app-vantage"
 		[ "$AGH" = y ] && PKGS="$PKGS adguardhome"
 		[ "$HONK" = y ] && PKGS="$PKGS honk luci-app-honk"
 		for p in $PKGS; do
@@ -134,6 +136,7 @@ if [ -n "$ROOT" ]; then
 	else
 		note "rootfs 里没有 apk 数据库，跳过逐包核对"
 	fi
+	[ -s "$ROOT/www/luci-static/vantage/logo.svg" ] && [ -f "$ROOT/etc/uci-defaults/30_luci-theme-vantage" ] && ok "Vantage 主题文件在" || bad "缺少 Vantage 主题文件"
 	[ -s "$ROOT/lib/firmware/airoha/an7583_npu_rv32.bin" ] && ok "NPU 固件在（硬件转发要用）" || bad "缺少 NPU 固件 an7583_npu_rv32.bin"
 	for f in geosite.dat geoip.dat; do
 		if [ -s "$ROOT/usr/share/v2ray/$f" ] && [ -s "files/usr/share/v2ray/$f" ] && \
