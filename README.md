@@ -1,4 +1,4 @@
-# ponwrt-040gmf（by wood 自用）
+# ponwrt-040gmf（by jrccp 自用）
 
 Nokia XG-040G-MF：PonWrt（光口可用）+ daed / honk 二选一（内核 BTF）+ AdGuard Home 1.0.2 + IPTV。
 
