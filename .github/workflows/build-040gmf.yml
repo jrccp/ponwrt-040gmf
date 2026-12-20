@@ -12,18 +12,10 @@ name: Build 040GMF PonWrt + daed + honk + AGH
 
 on:
   push:
-    branches: [040gmf-latest-20261220]
+    branches: [040gmf-full-20261220]
     paths: ['.github/workflows/build-040gmf.yml']
   workflow_dispatch:
     inputs:
-      honk_in_image:
-        description: 'honk 编进固件（固件超 60 MB 时会自动改成安装包；取消勾选 = 直接只出安装包）'
-        type: boolean
-        default: true
-      agh_in_image:
-        description: 'AdGuard Home 编进固件（honk 改成安装包后仍超 60 MB 会自动改；取消勾选 = 直接只出安装包）'
-        type: boolean
-        default: true
       geosite_tag:
         description: 'Loyalsoldier/v2ray-rules-dat 的发布标签（填 latest 用最新）'
         type: string
@@ -139,15 +131,38 @@ jobs:
                     openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
           ls -lR openwrt/package/wood | head -60
 
+      - name: 锁定 OAF 源码并关闭新增服务自启
+        run: |
+          set -euo pipefail
+          cd openwrt
+          git init package/OpenAppFilter
+          git -C package/OpenAppFilter remote add origin https://github.com/destan19/OpenAppFilter.git
+          git -C package/OpenAppFilter fetch --depth 1 origin 282ea051b10a4c0ffc67037d631793b655c50b9d
+          git -C package/OpenAppFilter checkout --detach FETCH_HEAD
+          test "$(git -C package/OpenAppFilter rev-parse HEAD)" = "282ea051b10a4c0ffc67037d631793b655c50b9d"
+          test -f package/OpenAppFilter/oaf/Makefile
+          test -f package/OpenAppFilter/open-app-filter/Makefile
+          test -f package/OpenAppFilter/luci-app-oaf/Makefile
+          sed -i '/^PKG_AUTOLOAD[[:space:]]*[:?+]*=/d' package/OpenAppFilter/oaf/Makefile
+          python3 - <<'ROOTFS_040'
+          from pathlib import Path
+          p = Path('include/rootfs.mk')
+          s = p.read_text()
+          old = chr(36) + '(3)'
+          marker = 'if ! echo " ' + old + ' " | grep -q'
+          assert s.count(marker) == 1, 'Unsupported rootfs init enable hook'
+          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy')))
+          ROOTFS_040
+
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
         run: |
           cd openwrt
           ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
           cat ../configs/040gmf-dae.config >> .config
-          if [ "${{ github.event_name == 'push' || inputs.agh_in_image }}" != "true" ]; then
+          if [ "true" != "true" ]; then
             echo 'CONFIG_PACKAGE_adguardhome=m' >> .config
           fi
-          if [ "${{ github.event_name == 'push' || inputs.honk_in_image }}" != "true" ]; then
+          if [ "true" != "true" ]; then
             echo 'CONFIG_PACKAGE_honk=m' >> .config
             echo 'CONFIG_PACKAGE_luci-app-honk=m' >> .config
           fi
@@ -451,7 +466,7 @@ jobs:
       - name: 自检（不过就不上传）
         run: |
           cd openwrt
-          AGH_IN_IMAGE="${{ github.event_name == 'push' || inputs.agh_in_image }}" HONK_IN_IMAGE="${{ github.event_name == 'push' || inputs.honk_in_image }}" sh ../scripts/check-build.sh
+          AGH_IN_IMAGE="true" HONK_IN_IMAGE="true" sh ../scripts/check-build.sh
           ROOT=$(find build_dir -type d -name '*nokia_xg-040g-mf-ubi*' -path '*/target-dir-*' -print -quit)
           if [ -z "$ROOT" ]; then
             ROOT=$(find build_dir -type d -name 'target-dir-*' -exec test -x '{}/usr/bin/daed' ';' -print -quit)
