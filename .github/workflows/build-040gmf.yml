@@ -159,6 +159,27 @@ jobs:
           cd openwrt
           ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
           cat ../configs/040gmf-dae.config >> .config
+          # Release config includes multiple unrelated AN7583 boards. Select exactly
+          # the existing Nokia XG-040G-MF UBI layout, never stock/other manufacturers.
+          python3 - <<'SINGLE_040_PROFILE'
+          from pathlib import Path
+          import re
+          p=Path('.config')
+          board='nokia_xg-040g-mf-ubi'
+          prefix='CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_'
+          mk=Path('target/linux/airoha/image/an7583.mk').read_text()
+          boards=re.findall(r'(?m)^TARGET_DEVICES\s*\+=\s*([\w.-]+)\s*$',mk)
+          assert boards and len(boards)==len(set(boards)) and board in boards, boards
+          lines=p.read_text().splitlines()
+          # Remove all prior profile decisions, including duplicate upstream definitions,
+          # but keep device package strings and all kernel/package configuration.
+          lines=[line for line in lines if not re.match(r'^(?:# )?'+re.escape(prefix),line)]
+          for name in boards:
+              key=prefix+name
+              lines.append(key+'=y' if name==board else '# '+key+' is not set')
+          p.write_text('\n'.join(lines)+'\n')
+          print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
+          SINGLE_040_PROFILE
           for pkg in honk luci-app-honk adguardhome daed luci-app-daede luci-lib-daeuniverse luci-app-oaf appfilter kmod-oaf mwan3 luci-app-mwan3 omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-daeuniverse-zh-cn luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn kmod-macvlan kmod-nft-queue kmod-nfnetlink-queue kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
             printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config
@@ -172,6 +193,14 @@ jobs:
           done
           grep -Fx 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi=y' .config
           grep -Fx '# CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf is not set' .config
+          grep -Fx 'CONFIG_TARGET_MULTI_PROFILE=y' .config
+          grep -Fx 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          grep -Fx 'CONFIG_SIGN_EACH_PACKAGE=y' .config
+          mapfile -t selected_profiles < <(grep -E '^CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_[^=]+=y$' .config)
+          printf 'Selected board(s): %s\n' "${selected_profiles[@]}"
+          test "${#selected_profiles[@]}" -eq 1
+          test "${selected_profiles[0]}" = 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi=y'
           grep -Fx 'CONFIG_PACKAGE_kmod-airoha-xpon=y' .config
           grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
           grep -E '^(# )?CONFIG_(TARGET_DEVICE_airoha|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_KPROBES|KERNEL_XDP_SOCKETS|USE_LLVM_HOST|PACKAGE_daed|PACKAGE_luci-app-daede|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_adguardhome|PACKAGE_luci-app-iptv)[_=a-zA-Z0-9-]*( |=)' .config
@@ -469,6 +498,10 @@ jobs:
           out=bin/targets/airoha/an7583
           images=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
           test "${#images[@]}" -eq 1
+          # Verify the actual sysupgrade FIT, not merely its file name.
+          staging_dir/host/bin/mkimage -l "${images[0]}" > ../CORE-FIT.txt
+          grep -F 'nokia_xg-040g-mf-ubi' ../CORE-FIT.txt
+          if grep -Ei 'fiberhome_hg(5380|5580)a|airoha_an7583-evb-multievb' ../CORE-FIT.txt; then exit 1; fi
           size="$(stat -c %s "${images[0]}")"
           test "$size" -gt 0
           test "$size" -le $((60 * 1024 * 1024))
@@ -533,7 +566,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
