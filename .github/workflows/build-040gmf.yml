@@ -11,6 +11,9 @@
 name: Build 040GMF PonWrt + daed + honk + AGH
 
 on:
+  push:
+    branches: [040gmf-latest-20261220]
+    paths: ['.github/workflows/build-040gmf.yml']
   workflow_dispatch:
     inputs:
       honk_in_image:
@@ -35,7 +38,7 @@ permissions:
 
 env:
   PONWRT_REPO: https://github.com/pbs05/ponwrt.git
-  PONWRT_COMMIT: f6977f2947eb355b106470354feae3d14868fbdd   # 标签 snapshot-20261116
+  PONWRT_COMMIT: 22ef18f93797d21144bf9d47aac69e314372ee30   # 2026-12-19 PonWrt master
   STOCK2UBI_URL: https://github.com/pbs05/an758x-stock2ubi/releases/download/v0.1.14/an758x-stock2ubi
   STOCK2UBI_SHA256: a4e08ab8df5c0f12e314b885ab2280b19cd702fe0d371e8fe5fb20b466334f41
   UBOOT_BASE: https://github.com/pbs05/uboot-an758x/releases/download/v2026.07-4
@@ -115,6 +118,8 @@ jobs:
             echo "$name want=$want got=$got"
             [ "$want" = "$got" ] || { echo "软件源 $name 提交不对"; exit 1; }
           done < feeds.conf
+          grep -F 'xgpon_stock_bwmap=1' feeds/pon_drivers/airoha-xpon/Makefile
+          grep -F 'module_param(xgpon_stock_bwmap' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c
           # 先装 daede 源并强制覆盖同名包（daed），再装其余
           ./scripts/feeds install -a -f -p daede
           ./scripts/feeds install -a
@@ -139,14 +144,18 @@ jobs:
           cd openwrt
           ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
           cat ../configs/040gmf-dae.config >> .config
-          if [ "${{ inputs.agh_in_image }}" != "true" ]; then
+          if [ "${{ github.event_name == 'push' || inputs.agh_in_image }}" != "true" ]; then
             echo 'CONFIG_PACKAGE_adguardhome=m' >> .config
           fi
-          if [ "${{ inputs.honk_in_image }}" != "true" ]; then
+          if [ "${{ github.event_name == 'push' || inputs.honk_in_image }}" != "true" ]; then
             echo 'CONFIG_PACKAGE_honk=m' >> .config
             echo 'CONFIG_PACKAGE_luci-app-honk=m' >> .config
           fi
           make defconfig
+          grep -Fx 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi=y' .config
+          grep -Fx '# CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf is not set' .config
+          grep -Fx 'CONFIG_PACKAGE_kmod-airoha-xpon=y' .config
+          grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
           grep -E '^(# )?CONFIG_(TARGET_DEVICE_airoha|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_KPROBES|KERNEL_XDP_SOCKETS|USE_LLVM_HOST|PACKAGE_daed|PACKAGE_luci-app-daede|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_adguardhome|PACKAGE_luci-app-iptv)[_=a-zA-Z0-9-]*( |=)' .config
 
       - name: rootfs 覆盖文件（首启脚本 + Loyalsoldier geo 数据）
@@ -156,8 +165,8 @@ jobs:
           chmod +x openwrt/files/etc/uci-defaults/99-wood-040gmf openwrt/files/usr/sbin/dae-switch
           mkdir -p openwrt/files/usr/share/v2ray
           cd openwrt/files/usr/share/v2ray
-          GS="${{ inputs.geosite_tag }}"
-          GI="${{ inputs.geoip_tag }}"
+          GS="${{ inputs.geosite_tag || '202612142204' }}"
+          GI="${{ inputs.geoip_tag || '202612111518' }}"
           url() { if [ "$2" = latest ]; then echo "https://github.com/Loyalsoldier/$1/releases/latest/download/$3"; else echo "https://github.com/Loyalsoldier/$1/releases/download/$2/$3"; fi; }
           curl -fsSL --retry 3 -o geosite.dat        "$(url v2ray-rules-dat "$GS" geosite.dat)"
           curl -fsSL --retry 3 -o geosite.dat.sha256 "$(url v2ray-rules-dat "$GS" geosite.dat.sha256sum)"
@@ -442,7 +451,14 @@ jobs:
       - name: 自检（不过就不上传）
         run: |
           cd openwrt
-          AGH_IN_IMAGE="${{ inputs.agh_in_image }}" HONK_IN_IMAGE="${{ inputs.honk_in_image }}" sh ../scripts/check-build.sh
+          AGH_IN_IMAGE="${{ github.event_name == 'push' || inputs.agh_in_image }}" HONK_IN_IMAGE="${{ github.event_name == 'push' || inputs.honk_in_image }}" sh ../scripts/check-build.sh
+          ROOT=$(find build_dir -type d -name '*nokia_xg-040g-mf-ubi*' -path '*/target-dir-*' -print -quit)
+          if [ -z "$ROOT" ]; then
+            ROOT=$(find build_dir -type d -name 'target-dir-*' -exec test -x '{}/usr/bin/daed' ';' -print -quit)
+          fi
+          test -n "$ROOT"
+          test -d "$ROOT/etc/modules.d"
+          grep -R -F 'xgpon_stock_bwmap=1' "$ROOT/etc/modules.d"
 
       - name: 下载刷机用的上游文件并校验
         run: |
