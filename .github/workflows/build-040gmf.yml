@@ -8,11 +8,11 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: Build 040GMF PonWrt + daed + honk + AGH
+name: 040GMF core UBI + offline APK
 
 on:
   push:
-    branches: [040gmf-full-20261220]
+    branches: [040gmf-core-offline-20261220]
     paths: ['.github/workflows/build-040gmf.yml']
   workflow_dispatch:
     inputs:
@@ -159,14 +159,17 @@ jobs:
           cd openwrt
           ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
           cat ../configs/040gmf-dae.config >> .config
-          if [ "true" != "true" ]; then
-            echo 'CONFIG_PACKAGE_adguardhome=m' >> .config
-          fi
-          if [ "true" != "true" ]; then
-            echo 'CONFIG_PACKAGE_honk=m' >> .config
-            echo 'CONFIG_PACKAGE_luci-app-honk=m' >> .config
-          fi
+          for pkg in honk luci-app-honk adguardhome daed luci-app-daede luci-lib-daeuniverse luci-app-oaf appfilter kmod-oaf mwan3 luci-app-mwan3 omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-daeuniverse-zh-cn luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn kmod-macvlan kmod-nft-queue kmod-nfnetlink-queue kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag; do
+            sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
+            printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config
+          done
           make defconfig
+          for pkg in honk luci-app-honk adguardhome daed luci-app-daede luci-lib-daeuniverse luci-app-oaf appfilter kmod-oaf mwan3 luci-app-mwan3 omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage; do
+            grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config
+          done
+          for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
+            grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config
+          done
           grep -Fx 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi=y' .config
           grep -Fx '# CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf is not set' .config
           grep -Fx 'CONFIG_PACKAGE_kmod-airoha-xpon=y' .config
@@ -178,8 +181,8 @@ jobs:
           mkdir -p openwrt/files
           cp -a files/. openwrt/files/
           chmod +x openwrt/files/etc/uci-defaults/99-wood-040gmf openwrt/files/usr/sbin/dae-switch
-          mkdir -p openwrt/files/usr/share/v2ray
-          cd openwrt/files/usr/share/v2ray
+          mkdir -p openwrt/offline-geo
+          cd openwrt/offline-geo
           GS="${{ inputs.geosite_tag || '202612142204' }}"
           GI="${{ inputs.geoip_tag || '202612111518' }}"
           url() { if [ "$2" = latest ]; then echo "https://github.com/Loyalsoldier/$1/releases/latest/download/$3"; else echo "https://github.com/Loyalsoldier/$1/releases/download/$2/$3"; fi; }
@@ -458,22 +461,52 @@ jobs:
             exit 1
           fi
 
-      - name: 固件超过 60 MB 时自动瘦身（honk → 安装包，再不行 AGH → 安装包；只重新打包）
+      - name: 核心 UBI 审计与同批离线包验收
         run: |
+          set -euo pipefail
           cd openwrt
-          sh ../scripts/fit-size.sh ../image-content.txt
-
-      - name: 自检（不过就不上传）
-        run: |
-          cd openwrt
-          AGH_IN_IMAGE="true" HONK_IN_IMAGE="true" sh ../scripts/check-build.sh
-          ROOT=$(find build_dir -type d -name '*nokia_xg-040g-mf-ubi*' -path '*/target-dir-*' -print -quit)
-          if [ -z "$ROOT" ]; then
-            ROOT=$(find build_dir -type d -name 'target-dir-*' -exec test -x '{}/usr/bin/daed' ';' -print -quit)
-          fi
-          test -n "$ROOT"
-          test -d "$ROOT/etc/modules.d"
-          grep -R -F 'xgpon_stock_bwmap=1' "$ROOT/etc/modules.d"
+          shopt -s nullglob
+          out=bin/targets/airoha/an7583
+          images=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
+          test "${#images[@]}" -eq 1
+          size="$(stat -c %s "${images[0]}")"
+          test "$size" -gt 0
+          test "$size" -le $((60 * 1024 * 1024))
+          manifests=("$out"/*.manifest)
+          test "${#manifests[@]}" -eq 1
+          for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in honk luci-app-honk adguardhome daed luci-app-daede luci-lib-daeuniverse luci-app-oaf appfilter kmod-oaf mwan3 luci-app-mwan3 omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then
+              echo "::error::Optional package in core image: $pkg"
+              exit 1
+            fi
+            test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          cfg=(build_dir/target-*/linux-airoha_an7583/linux-*/.config)
+          test "${#cfg[@]}" -eq 1
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
+          readelf -SW "${cfg[0]%/.config}/vmlinux" > ../CORE-ELF-SECTIONS.txt
+          grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
+          rootfs_found=0
+          for root in build_dir/target-*/linux-airoha_an7583/target-dir-*; do
+            if [ -d "$root/etc/modules.d" ] && grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"; then
+              rootfs_found=1
+              for svc in appfilter mwan3 omcproxy honk daed adguardhome; do
+                test ! -e "$root/etc/init.d/$svc"
+              done
+              mkdir -p ../release/apk/repo-keys
+              cp "$root"/etc/apk/keys/* ../release/apk/repo-keys/
+              break
+            fi
+          done
+          test "$rootfs_found" -eq 1
+          grep -Fx 'CONFIG_USE_APK=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          make package/index
+          test -n "$(find bin -type f -name packages.adb -print -quit)"
+          printf 'Core bytes: %s\nOptional applications: same-build APK only.\n' "$size" > ../image-content.txt
 
       - name: 下载刷机用的上游文件并校验
         run: |
@@ -501,11 +534,13 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/feeds.conf geodata-sha256.txt image-content.txt release/build-info/
-          # 以后单独重装 / 降级用的安装包（不放 v2ray-geo*：那是 v2fly 版数据，装了会盖掉 Loyalsoldier 版）
-          find openwrt/bin/packages -type f \( -name 'daed-*.apk' -o -name 'luci-app-daede-*.apk' \
-               -o -name 'adguardhome-*.apk' -o -name 'honk-*.apk' -o -name 'luci-app-honk-*.apk' \
-               -o -name 'luci-lib-daeuniverse-*.apk' -o -name 'luci-i18n-daeuniverse-*.apk' \) -exec cp {} release/apk/ \;
-          (cd release/apk && ls -l && sha256sum ./* > SHA256SUMS.txt)
+          # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
+          (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
+          mkdir -p release/apk/geo
+          cp openwrt/offline-geo/*.dat release/apk/geo/
+          printf '%s\n' 'Same build only. Preserve the directory structure; use the supplied repository indexes and public keys. Download only the groups you need to install.' > release/apk/README.txt
+          (cd release/apk && find . -type f -not -name SHA256SUMS.txt -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt)
+          test -s release/apk/SHA256SUMS.txt
           cp -a flash-tools release/
           # daed 源码包放在 kenzok8 的一个滚动发布里，旧文件可能被删 → 留一份
           mkdir -p release/source-backup
@@ -515,7 +550,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-ponwrt-daed-honk-agh
+          name: 040gmf-core-and-offline-apk
           path: release/
           if-no-files-found: error
           retention-days: 7
@@ -524,7 +559,15 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-firmware-only
+          name: 040gmf-core-firmware-only
           path: release/firmware/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 单独上传同批离线 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-offline-apk
+          path: release/apk/
           if-no-files-found: error
           retention-days: 7
