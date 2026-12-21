@@ -8,11 +8,11 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: 040GMF core UBI + offline APK
+name: 040GMF USB host SCU compatibility candidate
 
 on:
   push:
-    branches: [040gmf-core-offline-20261220]
+    branches: [040gmf-usb-host-scu-fix-20261221]
     paths: ['.github/workflows/build-040gmf.yml']
   workflow_dispatch:
     inputs:
@@ -88,6 +88,26 @@ jobs:
           git fetch --depth 1 origin "$PONWRT_COMMIT"
           git checkout FETCH_HEAD
           git log -1 --format='ponwrt %H %ci %s'
+          # 185 AN7583 xHCI returns EINVAL before registering a root hub.
+          # The existing 916 patch adds the host-mode fallback only to the
+          # outer PHY, but the SCU provider called next still rejects USB_HOST.
+          # Restore the missing SCU acceptance from the described upstream fix.
+          python3 - <<'USB_SCU_MODE_FIX'
+          from pathlib import Path
+          p = Path('target/linux/airoha/patches-6.18/257-02-v7.5-clk-en7523-Add-support-for-selecting-the-Serdes-port.patch')
+          s = p.read_text()
+          for first in ('PHY_MODE_ETHERNET', 'PHY_MODE_PCIE'):
+              old = '+\t\tif (mode != ' + first + ' && mode != PHY_MODE_USB_DEVICE &&\n+\t\t    mode != PHY_MODE_USB_DEVICE_SS)'
+              new = '+\t\tif (mode != ' + first + ' && mode != PHY_MODE_USB_HOST &&\n+\t\t    mode != PHY_MODE_USB_DEVICE && mode != PHY_MODE_USB_OTG && mode != PHY_MODE_USB_DEVICE_SS)'
+              assert s.count(old) == 1, 'Unexpected pinned SCU source: ' + first
+              s = s.replace(old, new)
+          p.write_text(s)
+          f = Path('target/linux/airoha/patches-6.18/916-phy-airoha-fix-AN7583-USB-SerDes-mode-setup.patch').read_text()
+          assert '+\tcase PHY_MODE_USB_HOST:' in f
+          assert 'phy_set_mode_ext(instance->serdes_phy, PHY_MODE_USB_DEVICE_SS, 0)' in f
+          USB_SCU_MODE_FIX
+          git diff --check
+          git diff -- target/linux/airoha/patches-6.18/257-02-v7.5-clk-en7523-Add-support-for-selecting-the-Serdes-port.patch
 
       - name: 恢复下载缓存（只取不存：存的话会把同一次运行的编译进度挤出缓存）
         uses: actions/cache/restore@v4
@@ -521,6 +541,23 @@ jobs:
           test "${#cfg[@]}" -eq 1
           grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
           readelf -SW "${cfg[0]%/.config}/vmlinux" > ../CORE-ELF-SECTIONS.txt
+          # Inspect the actual patched kernel source, not just the patch file.
+          scu="${cfg[0]%/.config}/drivers/clk/clk-en7523.c"
+          phy="${cfg[0]%/.config}/drivers/phy/airoha/phy-an7583-usb.c"
+          test -f "$scu" && test -f "$phy"
+          python3 - "$scu" "$phy" <<'USB_SCU_AUDIT'
+          import sys
+          from pathlib import Path
+          s,p=(Path(x).read_text() for x in sys.argv[1:])
+          for a,b in [('AIROHA_SCU_SERDES_USB1','AIROHA_SCU_SERDES_USB2'),('AIROHA_SCU_SERDES_USB2','default:')]:
+              start=s.index('case '+a+':',s.index('static int en7581_serdes_phy_set_mode'))
+              end=s.index(('case '+b+':') if b!='default:' else b,start+1)
+              span=s[start:end]
+              assert all(x in span for x in ('PHY_MODE_USB_HOST','PHY_MODE_USB_OTG','PHY_MODE_USB_DEVICE_SS'))
+              print(span)
+          assert 'case PHY_MODE_USB_HOST:' in p
+          USB_SCU_AUDIT
+          sha256sum "$scu" "$phy" > ../CORE-USB-SERDES.txt
           grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
           rootfs_found=0
           for root in build_dir/target-*/linux-airoha_an7583/target-dir-*; do
@@ -566,7 +603,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -592,7 +629,7 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-core-firmware-only
+          name: 040gmf-usb-scu-fix-firmware-candidate
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -600,7 +637,7 @@ jobs:
       - name: 单独上传同批离线 APK
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-offline-apk
+          name: 040gmf-usb-scu-fix-offline-apk
           path: release/apk/
           if-no-files-found: error
           retention-days: 7
