@@ -146,9 +146,9 @@ jobs:
           done < feeds.conf
           grep -F 'xgpon_stock_bwmap=1' feeds/pon_drivers/airoha-xpon/Makefile
           grep -F 'module_param(xgpon_stock_bwmap' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c
-          # Install maintained DAE and Daede UI only; archived daed is never selected.
+          # -f only overrides a core package, not an installed competing feed.
+          # Explicit local-package registration below guarantees maintained DAE.
           ./scripts/feeds install -a
-          ./scripts/feeds install -f -p daede dae luci-app-daede
           test "$(git -C feeds/daede rev-parse HEAD)" = 0a2001379fcaca37e1570dd2b60930ca80d03a38
           grep -Fx 'PKG_VERSION:=2026.12.10' feeds/daede/dae/Makefile
           grep -Fx 'PKG_VERSION:=1.17.0' feeds/daede/luci-app-daede/Makefile
@@ -168,16 +168,35 @@ jobs:
                     openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
           cp -a "$RUNNER_TEMP/usbip/packages/luci-app-usbip-control" openwrt/package/wood/
           python3 scripts/prepare-040-proxy.py openwrt
-          sh -n openwrt/feeds/daede/dae/files/dae.init
+          # The daed directory is only the UI installer template, not a package.
+          install -d openwrt/package/wood/daed/files
+          cp -a openwrt/feeds/daede/dae openwrt/feeds/daede/luci-app-daede openwrt/package/wood/
+          cp -a openwrt/feeds/daede/daed/files/daed.config openwrt/package/wood/daed/files/
+          for name in dae luci-app-daede; do
+            for link in openwrt/package/feeds/*/"$name"; do
+              if [ -e "$link" ] || [ -L "$link" ]; then
+                test -L "$link"
+                printf 'Remove competing generated link: %s -> %s\n' "$link" "$(readlink "$link")"
+                rm -- "$link"
+              fi
+            done
+          done
+          test ! -e openwrt/package/wood/daed/Makefile
+          cmp openwrt/feeds/daede/dae/Makefile openwrt/package/wood/dae/Makefile
+          cmp openwrt/feeds/daede/luci-app-daede/Makefile openwrt/package/wood/luci-app-daede/Makefile
+          grep -Fx 'PKG_VERSION:=2026.12.10' openwrt/package/wood/dae/Makefile
+          grep -Fx 'PKG_VERSION:=1.17.0' openwrt/package/wood/luci-app-daede/Makefile
+          grep -F 'config DAE_USE_KERNEL_BTF' openwrt/package/wood/dae/Makefile
+          sh -n openwrt/package/wood/dae/files/dae.init
           sh -n openwrt/package/wood/honk/files/honk.init
-          sh -n openwrt/feeds/daede/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
+          sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
           grep -Fx 'START=80' openwrt/feeds/packages/net/usbip/files/usbipd.init
           if grep -q '^boot()' openwrt/feeds/packages/net/usbip/files/usbipd.init; then exit 1; fi
           printf '\n# Never start before the LuCI firewall guard grants a peer.\nboot() { return 0; }\n' >> openwrt/feeds/packages/net/usbip/files/usbipd.init
           printf "config server\n\toption enable '1'\n\toption port '3240'\n\toption ipv4 '1'\n\toption ipv6 '0'\n" > openwrt/feeds/packages/net/usbip/files/usbipd.conf
           # No prior autobind script is permitted anywhere in the build.
           find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
-          rm -f openwrt/tmp/info/.scan-packageinfo.stamp
+          rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
           ls -lR openwrt/package/wood | head -60
 
       - name: 锁定 OAF 源码并关闭新增服务自启
@@ -238,10 +257,10 @@ jobs:
           for pkg in $APP_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
           for pkg in $APP_OPTIONAL; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
           for pkg in $APP_EXCLUDED; do printf '# CONFIG_PACKAGE_%s is not set\n' "$pkg" >> .config; done
-          for key in PACKAGE_luci-app-daede_daed PACKAGE_luci-app-daede_dae DAE_USE_KERNEL_BTF DAE_USE_VMLINUX_BTF DAED_USE_KERNEL_BTF DAED_USE_VMLINUX_BTF BPF_TOOLCHAIN_HOST_PATH; do
+          for key in PACKAGE_luci-app-daede_daed PACKAGE_luci-app-daede_dae DAE_USE_KERNEL_BTF DAE_USE_VMLINUX_BTF DAED_USE_KERNEL_BTF DAED_USE_VMLINUX_BTF BPF_TOOLCHAIN_HOST_PATH KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_DEBUG_INFO_REDUCED KERNEL_XDP_SOCKETS KERNEL_BPF_EVENTS KERNEL_KPROBES KERNEL_CGROUP_BPF; do
             sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
           done
-          printf 'CONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\n' >> .config
+          printf 'CONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\nCONFIG_KERNEL_DEBUG_INFO=y\nCONFIG_KERNEL_DEBUG_INFO_BTF=y\n# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_KERNEL_XDP_SOCKETS=y\nCONFIG_KERNEL_BPF_EVENTS=y\nCONFIG_KERNEL_KPROBES=y\nCONFIG_KERNEL_CGROUP_BPF=y\n' >> .config
           # USB Wi-Fi common STA adapters embedded; less common Wi-Fi 6/7 and
           # Travelmate offered as same-build offline packages. No default SSID.
           USB_WIFI_CORE='wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware'
@@ -257,11 +276,24 @@ jobs:
           for pkg in $APP_CORE; do grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config; done
           for pkg in $APP_OPTIONAL; do grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config; done
           for pkg in $APP_EXCLUDED; do if grep -Eq "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then exit 1; fi; done
+          # Strict registry gate before checking backend selection.
+          python3 - <<'SOURCE_REGISTRY_040'
+          from pathlib import Path
+          import re
+          s=Path('tmp/.packageinfo').read_text()
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.1.0-r2')]:
+              assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
+              marker='Source-Makefile: '+path+'\n'
+              assert s.count(marker)==1,(name,path,'wrong recipe source')
+              block=s.split(marker,1)[1].split('\nSource-Makefile:',1)[0]
+              assert 'Package: '+name+'\n' in block and 'Version: '+version+'\n' in block,(name,path,version,block[:500])
+              print('Registered',name,version,path)
+          SOURCE_REGISTRY_040
+          grep -E '^(# )?CONFIG_(DAE_USE_|KERNEL_DEBUG_INFO|PACKAGE_luci-app-daede_|PACKAGE_dae)' .config
+          grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
           grep -Fx 'CONFIG_PACKAGE_luci-app-daede_dae=y' .config
           grep -Fx 'CONFIG_DAE_USE_KERNEL_BTF=y' .config
-          grep -F 'Source-Makefile: package/feeds/daede/dae/Makefile' tmp/.packageinfo
-          grep -F 'Source-Makefile: package/feeds/daede/luci-app-daede/Makefile' tmp/.packageinfo
-          grep -F 'Source-Makefile: package/wood/luci-app-usbip-control/Makefile' tmp/.packageinfo
+          if grep -Eq '^CONFIG_(DAE_USE_VMLINUX_BTF|PACKAGE_luci-app-daede_daed|PACKAGE_daed)=[ym]$' .config; then exit 1; fi
           printf '%s\n' $APP_CORE > ../FORMAL-CORE-PACKAGES.txt
           printf '%s\n' $APP_OPTIONAL > ../FORMAL-OPTIONAL-PACKAGES.txt
           printf '%s\n' $APP_EXCLUDED > ../FORMAL-EXCLUDED-PACKAGES.txt
