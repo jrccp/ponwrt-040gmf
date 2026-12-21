@@ -8,11 +8,11 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: 040GMF USB host SCU compatibility candidate
+name: 040GMF USB host + common Wi-Fi STA drivers candidate
 
 on:
   push:
-    branches: [040gmf-usb-host-scu-fix-20261221]
+    branches: [040gmf-usb-wifi-drivers-20261221]
     paths: ['.github/workflows/build-040gmf.yml']
   workflow_dispatch:
     inputs:
@@ -204,7 +204,18 @@ jobs:
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
             printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config
           done
+          # USB Wi-Fi common STA adapters embedded; less common Wi-Fi 6/7 and
+          # Travelmate offered as same-build offline packages. No default SSID.
+          USB_WIFI_CORE='wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware'
+          USB_WIFI_EXTRA='kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate'
+          for pkg in $USB_WIFI_CORE $USB_WIFI_EXTRA; do
+            sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
+          done
+          for pkg in $USB_WIFI_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
+          for pkg in $USB_WIFI_EXTRA; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
           make defconfig
+          for pkg in $USB_WIFI_CORE; do grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config; done
+          for pkg in $USB_WIFI_EXTRA; do grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config; done
           for pkg in honk luci-app-honk adguardhome daed luci-app-daede luci-lib-daeuniverse luci-app-oaf appfilter kmod-oaf mwan3 luci-app-mwan3 omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage; do
             grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config
           done
@@ -537,6 +548,18 @@ jobs:
             fi
             test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
+          # Actual final rootfs manifest and all optional APKs must match.
+          for pkg in wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+            printf 'CORE %s\n' "$pkg" >> ../CORE-USB-WIFI.txt
+          done
+          for pkg in kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            apk_file="$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+            test -s "$apk_file"
+            printf 'OPTIONAL %s ' "$pkg" >> ../CORE-USB-WIFI.txt
+            sha256sum "$apk_file" >> ../CORE-USB-WIFI.txt
+          done
           cfg=(build_dir/target-*/linux-airoha_an7583/linux-*/.config)
           test "${#cfg[@]}" -eq 1
           grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
@@ -603,7 +626,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -629,7 +652,7 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-usb-scu-fix-firmware-candidate
+          name: 040gmf-usb-wifi-core-firmware-candidate
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -637,7 +660,7 @@ jobs:
       - name: 单独上传同批离线 APK
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-usb-scu-fix-offline-apk
+          name: 040gmf-usb-wifi-offline-apk
           path: release/apk/
           if-no-files-found: error
           retention-days: 7
