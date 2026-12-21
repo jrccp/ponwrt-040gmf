@@ -1,0 +1,47 @@
+# 040GMF USB 无线网卡驱动扩展
+- 日期：2026-12-21 台北 23:xx
+- 分析模型：ChatGPT，当前环境未暴露精确模型编号与版本。
+- 前提：185 USB 主控制器 SCU HOST 模式 -22 已用内核 kretprobe 证实；纯修复版 run 50822279737 持续编译，扩展版与其独立。
+- 固定上游 PonWrt 22ef18f93797d21144bf9d47aac69e314372ee30、PON driver r72、kernel 6.18.67。
+- 扩展 commit 0d2f97ae4138f88a4ec5cb8a05513d67957a4af8，run 50830023601（https://github.com/jrccp/ponwrt-040gmf/actions/runs/50830023601）；尚未实机。
+## 核心内置的常见 USB Wi-Fi
+- wifi-scripts
+- wpad-openssl
+- iw
+- iwinfo
+- wireless-regdb
+- kmod-mt7601u
+- kmod-rt2800-usb
+- kmod-ath9k-htc
+- kmod-mt76x0u
+- kmod-mt76x2u
+- kmod-mt7921u
+- kmod-rtl8xxxu
+- kmod-rtw88-8812au
+- kmod-rtw88-8821au
+- kmod-rtw88-8822bu
+- kmod-rtw88-8821cu
+- kmod-rtw88-8822cu
+- rtl8188eu-firmware
+- rtl8188fu-firmware
+- rtl8192cu-firmware
+- rtl8192eu-firmware
+- rtl8723bu-firmware
+- rtl8723au-firmware
+## 同批可选 APK
+- kmod-mt7663u
+- kmod-mt7925u
+- kmod-rtw88-8814au
+- kmod-rtw88-8723du
+- kmod-rtw89-8852au
+- kmod-rtw89-8852bu
+- kmod-rtw89-8852cu
+- kmod-rtw89-8851bu
+- luci-app-travelmate
+- travelmate
+## 结构与验收
+- 12 个常用驱动、无线管理及显式 RTL 固件为核心包；未列的芯片需 VID/PID 和实际驱动 modalias 核对，不承诺品牌所有型号。
+- 依赖由 defconfig 解析，实际最终 manifest 逐个检查；可选包不可进入核心、必须存在同批 APK 并保存 SHA；核心 FIT≤60MiB、原签名/BTF/PON/同批离线包门槛保持。
+- 默认不写 SSID/密码、不开热点、不改原 PPPoE WAN；用户通过 LuCI 网络→无线扫描加入手机热点，创建 wan_wifi DHCP 客户端并归入 WAN 防火墙，按需配置更高跃点数/主备。Travelmate 提供热点专页管理，用户按需离线安装。
+- 上游： https://github.com/pbs05/ponwrt/blob/22ef18f93797d21144bf9d47aac69e314372ee30/package/kernel/mac80211/realtek.mk ；https://github.com/pbs05/ponwrt/blob/22ef18f93797d21144bf9d47aac69e314372ee30/package/kernel/mt76/Makefile ；https://github.com/openwrt/packages/tree/master/net/travelmate 。
+- YAML 与每段 shell bash -n 已在云端复检通过。实际 image / 模块和板上 USB 枚举、无线 STA 连接、重连、主 WAN 并存仍须验收，不自动刷机。
