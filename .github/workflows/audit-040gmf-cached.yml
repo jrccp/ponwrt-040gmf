@@ -1,0 +1,192 @@
+name: 040GMF cached final-audit diagnostics
+on:
+  push:
+    branches: [040gmf-formal-full-20261221]
+    paths: ['.github/workflows/audit-040gmf-cached.yml']
+permissions:
+  contents: read
+jobs:
+  cached-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout diagnostic workflow source
+        uses: actions/checkout@v4
+      - name: Free space for exact existing build cache and install audit tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools u-boot-tools binutils nodejs
+          df -h /
+      - name: Restore exact completed stage-1 cache from run 50961666914
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: 040gmf-tree-50961666914-s1
+          fail-on-cache-miss: true
+      - name: Run unchanged final gates with explicit diagnostics; do not publish
+        run: |
+          set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::audit line ${LINENO} code ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
+          cd openwrt
+          shopt -s nullglob
+          out=bin/targets/airoha/an7583
+          images=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
+          test "${#images[@]}" -eq 1
+          # Verify the actual sysupgrade FIT, not merely its file name.
+          staging_dir/host/bin/mkimage -l "${images[0]}" > ../CORE-FIT.txt
+          grep -F 'nokia_xg-040g-mf-ubi' ../CORE-FIT.txt
+          if grep -Ei 'fiberhome_hg(5380|5580)a|airoha_an7583-evb-multievb' ../CORE-FIT.txt; then exit 1; fi
+          size="$(stat -c %s "${images[0]}")"
+          test "$size" -gt 0
+          test "$size" -le $((60 * 1024 * 1024))
+          manifests=("$out"/*.manifest)
+          test "${#manifests[@]}" -eq 1
+          for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          for pkg in daed luci-app-daed luci-app-dae mwan3 luci-app-mwan3 luci-app-syncdial luci-app-xwan luci-app-jrccp-multidial; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            test -z "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          # Actual final rootfs manifest and all optional APKs must match.
+          for pkg in wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+            printf 'CORE %s\n' "$pkg" >> ../CORE-USB-WIFI.txt
+          done
+          for pkg in kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            apk_file="$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+            test -s "$apk_file"
+            printf 'OPTIONAL %s ' "$pkg" >> ../CORE-USB-WIFI.txt
+            sha256sum "$apk_file" >> ../CORE-USB-WIFI.txt
+          done
+          cfg=(build_dir/target-*/linux-airoha_an7583/linux-*/.config)
+          test "${#cfg[@]}" -eq 1
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
+          readelf -SW "${cfg[0]%/.config}/vmlinux" > ../CORE-ELF-SECTIONS.txt
+          # Inspect the actual patched kernel source, not just the patch file.
+          scu="${cfg[0]%/.config}/drivers/clk/clk-en7523.c"
+          phy="${cfg[0]%/.config}/drivers/phy/airoha/phy-an7583-usb.c"
+          test -f "$scu" && test -f "$phy"
+          python3 - "$scu" "$phy" <<'USB_SCU_AUDIT'
+          import sys
+          from pathlib import Path
+          s,p=(Path(x).read_text() for x in sys.argv[1:])
+          for a,b in [('AIROHA_SCU_SERDES_USB1','AIROHA_SCU_SERDES_USB2'),('AIROHA_SCU_SERDES_USB2','default:')]:
+              start=s.index('case '+a+':',s.index('static int en7581_serdes_phy_set_mode'))
+              end=s.index(('case '+b+':') if b!='default:' else b,start+1)
+              span=s[start:end]
+              assert all(x in span for x in ('PHY_MODE_USB_HOST','PHY_MODE_USB_OTG','PHY_MODE_USB_DEVICE_SS'))
+              print(span)
+          assert 'case PHY_MODE_USB_HOST:' in p
+          USB_SCU_AUDIT
+          sha256sum "$scu" "$phy" > ../CORE-USB-SERDES.txt
+          grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
+          # Extract the actual FIT filesystem payload, never substitute a staging target.
+          fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
+          test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
+          dumpimage -T flat_dt -p "$fit_rootfs_index" -o "$RUNNER_TEMP/040-rootfs.squashfs" "${images[0]}"
+          # Verify the device node in the image without trying to mknod it on the runner.
+          unsquashfs -lls "$RUNNER_TEMP/040-rootfs.squashfs" dev/console > "$RUNNER_TEMP/040-console.txt"
+          grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
+          unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
+          root="$RUNNER_TEMP/040-rootfs"
+          echo '::group::Independent post-extraction gate outcomes (read-only)'
+          for svc in dae honk adguardhome usbipd; do
+            if test -x "$root/etc/init.d/$svc"; then echo "PASS init $svc"; else echo "FAIL init $svc"; fi
+          done
+          for svc in appfilter mwan3 omcproxy daed; do
+            if test ! -e "$root/etc/init.d/$svc"; then echo "PASS excluded init $svc"; else echo "FAIL excluded init $svc"; fi
+          done
+          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/libexec/rpcd/usbip-control usr/bin/util-linux-flock; do
+            if test -x "$root/$f"; then echo "PASS executable $f"; else echo "FAIL executable $f"; fi
+          done
+          for svc in dae honk adguardhome; do
+            if grep -Fq "option enabled '0'" "$root/etc/config/$svc"; then echo "PASS disabled by default $svc"; else echo "FAIL disabled by default $svc"; fi
+          done
+          echo '::endgroup::'
+          grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"
+          for svc in dae honk adguardhome usbipd; do test -x "$root/etc/init.d/$svc"; done
+          for svc in appfilter mwan3 omcproxy daed; do test ! -e "$root/etc/init.d/$svc"; done
+          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/libexec/rpcd/usbip-control; do test -x "$root/$f"; done
+          for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
+          for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          grep -F "option active_backend 'dae'" "$root/etc/config/daede"
+          grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
+          grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
+          grep -F "option port '3240'" "$root/etc/config/usbipd"
+          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' \) -print -quit)"
+          grep -F 'iifname . ip saddr @usbip_control_peers tcp dport 3240 return' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3240 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F '0bda:8179' "$root/usr/libexec/usbip-control/server.sh"
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/dae"
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/honk"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/honk"
+          python3 - "$root" <<'JSON_GATE'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for name in ('luci-app-usbip-control','luci-app-daede','luci-app-honk'):
+              for base in ('usr/share/luci/menu.d','usr/share/rpcd/acl.d'):
+                  p=root/base/(name+'.json')
+                  data=json.loads(p.read_text()); assert isinstance(data,dict) and data,p
+          JSON_GATE
+          node --check "$root/www/luci-static/resources/view/usbip-control.js"
+          for f in "$root"/www/luci-static/resources/view/daede/*.js; do node --check "$f"; done
+          sh -n "$root/usr/libexec/rpcd/usbip-control"
+          mkdir -p ../release/apk/repo-keys
+          cp "$root"/etc/apk/keys/* ../release/apk/repo-keys/
+          apk="$PWD/staging_dir/host/bin/apk"
+          test -x "$apk"
+          "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae mwan3 luci-app-mwan3 luci-app-syncdial luci-app-xwan luci-app-jrccp-multidial; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          # Every produced APK has a build-key signature; target modules must match image kernel ABI.
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
+          test -s ../FORMAL-APK-VERIFY.txt
+          kernel_abi="$(awk '$1=="kernel"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
+          test -n "$kernel_abi"
+          printf '%s\n' "$kernel_abi" > ../FORMAL-KERNEL-ABI.txt
+          python3 - "$root" "$apk" "$kernel_abi" <<'KMOD_ABI_GATE'
+          import pathlib,subprocess,sys
+          root,apk,abi=sys.argv[1:]
+          modules=list(pathlib.Path('bin/targets/airoha/an7583/packages').glob('kmod-*.apk'))
+          assert modules, 'No same-build module APKs'
+          for path in modules:
+              out=subprocess.check_output([apk,'--keys-dir',root+'/etc/apk/keys','--no-network','adbdump',str(path)],text=True)
+              assert ('kernel='+abi) in out,(path,abi)
+          KMOD_ABI_GATE
+          grep -Fx 'CONFIG_USE_APK=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          make package/index
+          test -n "$(find bin -type f -name packages.adb -print -quit)"
+          printf 'Formal FIT bytes: %s\nCore apps, USB/IP, and Wi-Fi included; OAF/extra multicast/themes same-build optional only.\n' "$size" > ../image-content.txt
+      - name: Save non-sensitive audit records, including on failure (never firmware)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-cache-audit-diagnostics
+          path: |
+            CORE-FIT.txt
+            CORE-ELF-SECTIONS.txt
+            CORE-USB-SERDES.txt
+            CORE-USB-WIFI.txt
+            FORMAL-IMAGE-PACKAGES.txt
+            FORMAL-APK-VERIFY.txt
+            FORMAL-KERNEL-ABI.txt
+          if-no-files-found: ignore
+          retention-days: 7
