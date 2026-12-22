@@ -1,0 +1,133 @@
+name: Publish audited 040GMF full firmware once
+on:
+  push:
+    branches: [040gmf-formal-full-20261221]
+    paths: ['.github/workflows/publish-040gmf-50998188975.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-040gmf-formal-20261222
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'jrccp/ponwrt-040gmf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: jrccp/ponwrt-040gmf
+      RUN: '50998188975'
+      SOURCE: 97b2e32d426833a47a19d9b3e9a5b2d68c6b4308
+      TAG: 040gmf-formal-20261222
+      FW_ID: '17537048977'
+      APK_ID: '17538076418'
+      FW_ZIP_SHA: 9050f4091100347bb90430abb7f2846db2a6db256fe5c1e1fdb9e7ea9749179d
+      ITB_SHA: b6cb485d2cf3cbc619ebe7348d25c3790ff9daefb9a5c1b4996001355390bfe2
+      APK_ZIP_SHA: 00fd65d2d6e4c2f13e8cdae920481f360ff90d234ee4154e7dac011ce014eb6e
+    steps:
+      - name: Verify source run, exact artifacts, and new tag
+        run: |
+          set -Eeuo pipefail
+          test "$(gh api "repos/$REPO" --jq '.visibility')" = public
+          gh api "repos/$REPO/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" --argjson run "$RUN" '.id==$run and .head_sha==$sha and .status=="completed" and .conclusion=="success" and .head_branch=="040gmf-formal-full-20261221" and .path==".github/workflows/build-040gmf.yml"' > /dev/null
+          verify_artifact() {
+            gh api "repos/$REPO/actions/artifacts/$1" | jq -e --argjson id "$1" --arg name "$2" --arg hash "sha256:$3" --arg sha "$SOURCE" --argjson run "$RUN" '.id==$id and .name==$name and .expired==false and .digest==$hash and .workflow_run.id==$run and .workflow_run.head_sha==$sha and .workflow_run.repository_id==1497579893 and .workflow_run.head_repository_id==1497579893' > /dev/null
+          }
+          verify_artifact "$FW_ID" 040gmf-formal-full-firmware "$FW_ZIP_SHA"
+          verify_artifact "$APK_ID" 040gmf-formal-optional-apk "$APK_ZIP_SHA"
+          gh api --paginate --slurp "repos/$REPO/releases?per_page=100" | jq -e --arg tag "$TAG" 'flatten | all(.tag_name != $tag)' > /dev/null
+          gh api --paginate --slurp "repos/$REPO/tags?per_page=100" | jq -e --arg tag "$TAG" 'flatten | all(.name != $tag)' > /dev/null
+      - name: Download and validate only release assets
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends u-boot-tools
+          mkdir release
+          gh api "repos/$REPO/actions/artifacts/$FW_ID/zip" > "$RUNNER_TEMP/firmware.zip"
+          gh api "repos/$REPO/actions/artifacts/$APK_ID/zip" > release/040gmf-formal-20261222-offline-apk.zip
+          printf '%s  %s\n' "$FW_ZIP_SHA" "$RUNNER_TEMP/firmware.zip" "$APK_ZIP_SHA" release/040gmf-formal-20261222-offline-apk.zip | sha256sum -c -
+          python3 - "$RUNNER_TEMP/firmware.zip" <<'PY'
+          import hashlib, os, pathlib, re, shutil, stat, sys, zipfile
+          def inventory(z):
+              seen = {}
+              for entry in z.infolist():
+                  name = entry.filename.rstrip('/')
+                  assert name and all(c not in ('', '.', '..') for c in name.split('/')), name
+                  assert '\\' not in name and not name.startswith('/') and name not in seen, name
+                  mode = (entry.external_attr >> 16)
+                  assert stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR), name
+                  seen[name] = entry
+              return seen
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              entries = inventory(z)
+              imgs = [x for x in entries if re.fullmatch(r'[a-zA-Z0-9_-]*nokia_xg-040g-mf-ubi-squashfs-sysupgrade\.itb', x)]
+              assert len(imgs)==1 and 'SHA256SUMS.txt' in entries, list(entries)
+              name = imgs[0]
+              assert 0 < entries[name].file_size <= 60*1024*1024, name
+              want = os.environ['ITB_SHA']
+              original = z.read('SHA256SUMS.txt').decode('ascii')
+              assert any(line.split() in ([want, './'+name], [want, name]) for line in original.splitlines())
+              with z.open(name) as src, pathlib.Path('release', name).open('xb') as dst:
+                  shutil.copyfileobj(src, dst)
+              with pathlib.Path('release', name).open('rb') as f:
+                  assert hashlib.file_digest(f,'sha256').hexdigest() == want
+          with zipfile.ZipFile('release/040gmf-formal-20261222-offline-apk.zip') as z:
+              entries = inventory(z)
+              files = {n for n,e in entries.items() if not e.is_dir()}
+              def allowed(n):
+                  if n in ('README.txt','SHA256SUMS.txt','geo/geoip.dat','geo/geosite.dat'): return True
+                  if re.fullmatch(r'bin/(?:packages|targets)/[A-Za-z0-9_.+~/\-]+/(?:[A-Za-z0-9_.+~\-]+\.apk|packages\.adb)',n): return True
+                  if re.fullmatch(r'repo-keys/[A-Za-z0-9_.+~\-]+\.(?:pem|pub)',n):
+                      blob = z.read(n)
+                      return bool(re.fullmatch(rb'-----BEGIN (?:RSA )?PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END (?:RSA )?PUBLIC KEY-----\r?\n?',blob))
+                  return False
+              unexpected = sorted(n for n in files if not allowed(n))
+              assert not unexpected, ('Unexpected public APK release contents',unexpected)
+              assert {'README.txt','SHA256SUMS.txt','geo/geoip.dat','geo/geosite.dat'} <= files
+              assert any(n.endswith('.apk') for n in files) and any(n.endswith('/packages.adb') for n in files) and any(n.startswith('repo-keys/') for n in files)
+              sums = {}
+              for line in z.read('SHA256SUMS.txt').decode('ascii').splitlines():
+                  m = re.fullmatch(r'([0-9a-f]{64})  \./(.+)',line)
+                  assert m and m[2] not in sums,line
+                  sums[m[2]]=m[1]
+              assert set(sums)==files-{'SHA256SUMS.txt'}
+              for n, want in sums.items():
+                  with z.open(n) as f: assert hashlib.file_digest(f,'sha256').hexdigest()==want,n
+          PY
+          shopt -s nullglob
+          files=(release/*.itb)
+          test "${#files[@]}" -eq 1
+          dumpimage -l "${files[0]}" > "$RUNNER_TEMP/040-release-fit.txt"
+          grep -F 'nokia_xg-040g-mf-ubi' "$RUNNER_TEMP/040-release-fit.txt"
+          if grep -Ei 'fiberhome_hg(5380|5580)a|airoha_an7583-evb-multievb' "$RUNNER_TEMP/040-release-fit.txt"; then exit 1; fi
+          (cd release && sha256sum -- *.itb *.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Create new draft, verify attached digests, and publish
+        run: |
+          set -Eeuo pipefail
+          cat > "$RUNNER_TEMP/040-release-notes.md" <<'EOF'
+          - 仅适用于 **Nokia XG-040G-MF UBI**。只放已审计的 UBI sysupgrade、同批离线 APK 和 SHA256SUMS。不包含引导器、分区转换工具或实机配置。
+          - 含 DAE/Daede、Honk、AdGuard Home、限定管理 LAN 的 USB/IP 打印共享、常见 USB Wi-Fi 驱动。新增可选服务默认不自启，不内置多拨。
+          - **不支持 GPON。** 仅完成 CI 成品审计；未在实机刷写验证，不代表 XG-PON 可在任何运营商线路注册。刷机前请确认当前板型、UBI 布局、备份及回退路径。
+          - [锁定源码](https://github.com/jrccp/ponwrt-040gmf/tree/97b2e32d426833a47a19d9b3e9a5b2d68c6b4308) · [通过的成品审计](https://github.com/jrccp/ponwrt-040gmf/actions/runs/50998188975)
+          EOF
+          gh release create "$TAG" release/*.itb release/*.zip release/SHA256SUMS.txt -R "$REPO" --draft --target "$SOURCE" --title "040GMF UBI formal full firmware 2026-12-22" --notes-file "$RUNNER_TEMP/040-release-notes.md"
+          gh api --paginate --slurp "repos/$REPO/releases?per_page=100" | jq -e --arg tag "$TAG" --arg sha "$SOURCE" '[flatten[] | select(.tag_name==$tag and .draft==true and .target_commitish==$sha)] | if length==1 then .[0] else error("Expected exactly one matching new draft") end' > "$RUNNER_TEMP/draft-release.json"
+          draft_id="$(jq -r .id "$RUNNER_TEMP/draft-release.json")"
+          gh api --paginate --slurp "repos/$REPO/releases/$draft_id/assets?per_page=100" > "$RUNNER_TEMP/draft-assets.json"
+          python3 - "$RUNNER_TEMP/draft-assets.json" <<'PY'
+          import hashlib, json, pathlib, sys
+          p=pathlib.Path('release')
+          wants={}
+          for f in p.iterdir():
+              with f.open('rb') as stream:
+                  wants[f.name]=(f.stat().st_size,'sha256:'+hashlib.file_digest(stream, 'sha256').hexdigest())
+          assets=[obj for page in json.load(open(sys.argv[1])) for obj in page]
+          assert len(assets)==len(wants)==3
+          assert all(a['state']=='uploaded' for a in assets)
+          assert {a['name']:(a['size'],a['digest']) for a in assets}==wants
+          PY
+          gh release edit "$TAG" --draft=false -R "$REPO"
+          gh api "repos/$REPO/releases/tags/$TAG" | jq -e --arg sha "$SOURCE" --argjson id "$draft_id" '.draft==false and .target_commitish==$sha and .id==$id and (.assets | length)==3' > /dev/null
+          test "$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha')" = "$SOURCE"
+          gh api "repos/$REPO/releases/tags/$TAG" --jq '{html_url,tag_name,assets:[.assets[]|{name,digest,size,browser_download_url}]}'
