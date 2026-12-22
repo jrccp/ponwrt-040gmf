@@ -36,7 +36,7 @@ status() {
    json_add_boolean shared 1;json_add_boolean eligible 0
    json_add_string scope "$iface / $peer → $destination";json_add_string mode "$mode"
    if [ "$expiry" -gt "$now" ]; then json_add_int remaining "$((expiry-now))"; else json_add_int remaining 0; fi
-   if record_matches "$id" && is_bound "$id" && service_running && guard_matches "$rt/policy"; then state=authorized; else state=closed; fi
+   if record_matches "$id" && is_bound "$id" && service_running && guard_matches "$rt/policy" && heartbeat_fresh && watchdog_running; then state=authorized; else state=closed; fi
    json_add_string state "$state"
    json_add_array clients
    for q in "$rt"/session.*; do

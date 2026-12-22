@@ -57,6 +57,13 @@ config.append("""config rule 'lan_balanced'
 """)
 source.write_text('\n'.join(config))
 init=mw/'files/etc/init.d/mwan3'
+# Upstream hotplug calls mwan3_init before checking running; even a read-only
+# status command can create /var/run/mwan3. A dedicated activation marker
+# must therefore precede any initialization, and distinguish state from cache.
+for hook in ('15-mwan3','16-mwan3-user'):
+    edit(mw/'files/etc/hotplug.d/iface'/hook,'#!/bin/sh\n',
+         '#!/bin/sh\n[ -f /var/run/jrccp-mwan3.active ] || exit 0\n')
+edit(init,'[ -d "$MWAN3_STATUS_DIR" ]','[ -f /var/run/jrccp-mwan3.active ] && [ -d "$MWAN3_STATUS_DIR" ]')
 edit(init,'start_service() {',r'''start_service() {
 	# Serialize transparent-proxy startup versus routing/mark setup.
 	exec 7>/var/lock/jrccp-proxy-core.lock
@@ -75,15 +82,18 @@ edit(init,'start_service() {',r'''start_service() {
 		[ "$(uci -q get mwan3.$section.enabled)" != 1 ] || requested=1
 	done
 	if [ "$requested" != 1 ]; then exec 7>&-; return 1; fi
+	(umask 077; : > /var/run/jrccp-mwan3.active) || { exec 7>&-; return 1; }
 ''')
-edit(init,'\tfi\n}\n\nstop_service() {','\tfi\n\texec 7>&-\n}\n\nstop_service() {\n\t[ -d "$MWAN3_STATUS_DIR" ] || return 0\n')
+edit(init,'\tfi\n}\n\nstop_service() {','\tfi\n\texec 7>&-\n}\n\nstop_service() {\n\t[ -f /var/run/jrccp-mwan3.active ] || return 0\n')
+edit(init,'rm -rf $MWAN3_STATUS_DIR $MWAN3TRACK_STATUS_DIR','rm -rf $MWAN3_STATUS_DIR $MWAN3TRACK_STATUS_DIR\n\trm -f /var/run/jrccp-mwan3.active')
 # A proxy wrapper checks while holding the same lifetime lock, including when
 # procd starts the process after start_service has returned.
 wrapper=root/'files/usr/libexec/jrccp-proxy-exclusive'
 wrapper.parent.mkdir(parents=True,exist_ok=True)
 wrapper.write_text('''#!/bin/sh
 # Runs only under proxy-core lifetime lock.
-if [ -d /var/run/mwan3 ] || pidof mwan3rtmon mwan3track >/dev/null 2>&1; then
+if [ -f /var/run/jrccp-mwan3.active ] || pidof mwan3rtmon mwan3track >/dev/null 2>&1 ||
+   iptables -t mangle -S mwan3_hook >/dev/null 2>&1 || ip6tables -t mangle -S mwan3_hook >/dev/null 2>&1; then
  logger -t jrccp "Stop MWAN3 before starting transparent proxy"
  exit 1
 fi
@@ -94,7 +104,8 @@ for name in ('dae','honk'):
     p=dest/name/'files'/f'{name}.init'
     edit(p,'start_service() {','''start_service() {
 	if /etc/init.d/mwan3 enabled >/dev/null 2>&1 ||
-	   [ -d /var/run/mwan3 ] || pidof mwan3rtmon mwan3track >/dev/null 2>&1; then
+	   [ -f /var/run/jrccp-mwan3.active ] || pidof mwan3rtmon mwan3track >/dev/null 2>&1 ||
+	   iptables -t mangle -S mwan3_hook >/dev/null 2>&1 || ip6tables -t mangle -S mwan3_hook >/dev/null 2>&1; then
 		logger -t jrccp "Disable and stop MWAN3 before transparent proxy"
 		return 1
 	fi''')

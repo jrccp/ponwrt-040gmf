@@ -25,6 +25,10 @@ on:
         type: string
         default: '202612111518'
 
+concurrency:
+  group: 040gmf-multi-usb-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -200,6 +204,7 @@ jobs:
           sh -n openwrt/package/wood/honk/files/honk.init
           sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
           python3 scripts/stage-040-multi.py openwrt packages/luci-app-jrccp-multidial
+          python3 scripts/test-040-mwan3-gate.py openwrt
           # No prior autobind script is permitted anywhere in the build.
           find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
           rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
@@ -729,6 +734,9 @@ jobs:
           test "$(grep -cF "option enabled '0'" "$root/etc/config/mwan3")" = 8
           if grep -F "option enabled '1'" "$root/etc/config/mwan3"; then exit 1; fi
           grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/mwan3"
+          grep -F '/var/run/jrccp-mwan3.active' "$root/etc/init.d/mwan3"
+          for hook in 15-mwan3 16-mwan3-user; do grep -Fx '[ -f /var/run/jrccp-mwan3.active ] || exit 0' "$root/etc/hotplug.d/iface/$hook"; done
+          test ! -e "$root/var/run/jrccp-mwan3.active"
           grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/dae"
           grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/honk"
           LC_ALL=C readelf -h "$root/usr/sbin/usbip-gateway" | grep -E 'Machine:[[:space:]]*AArch64'
