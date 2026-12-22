@@ -671,7 +671,119 @@ jobs:
           fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
           test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
           dumpimage -T flat_dt -p "$fit_rootfs_index" -o "$RUNNER_TEMP/040-rootfs.squashfs" "${images[0]}"
-          unsquashfs -no-xattrs -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs"
+          # Verify the device node in the image without trying to mknod it on the runner.
+          unsquashfs -lls "$RUNNER_TEMP/040-rootfs.squashfs" dev/console > "$RUNNER_TEMP/040-console.txt"
+          grep -E '^c.*[[:space:]]squashfs-root/dev/console
+          root="$RUNNER_TEMP/040-rootfs"
+          grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"
+          for svc in dae honk adguardhome usbipd; do test -x "$root/etc/init.d/$svc"; done
+          for svc in appfilter mwan3 omcproxy daed; do test ! -e "$root/etc/init.d/$svc"; done
+          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/libexec/rpcd/usbip-control; do test -x "$root/$f"; done
+          for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
+          for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          grep -F "option active_backend 'dae'" "$root/etc/config/daede"
+          grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
+          grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
+          grep -F "option port '3240'" "$root/etc/config/usbipd"
+          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' \) -print -quit)"
+          grep -F 'iifname . ip saddr @usbip_control_peers tcp dport 3240 return' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3240 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F '0bda:8179' "$root/usr/libexec/usbip-control/server.sh"
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/dae"
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/honk"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/honk"
+          python3 - "$root" <<'JSON_GATE'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for name in ('luci-app-usbip-control','luci-app-daede','luci-app-honk'):
+              for base in ('usr/share/luci/menu.d','usr/share/rpcd/acl.d'):
+                  p=root/base/(name+'.json')
+                  data=json.loads(p.read_text()); assert isinstance(data,dict) and data,p
+          JSON_GATE
+          node --check "$root/www/luci-static/resources/view/usbip-control.js"
+          for f in "$root"/www/luci-static/resources/view/daede/*.js; do node --check "$f"; done
+          sh -n "$root/usr/libexec/rpcd/usbip-control"
+          mkdir -p ../release/apk/repo-keys
+          cp "$root"/etc/apk/keys/* ../release/apk/repo-keys/
+          apk="$PWD/staging_dir/host/bin/apk"
+          test -x "$apk"
+          "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae mwan3 luci-app-mwan3 luci-app-syncdial luci-app-xwan luci-app-jrccp-multidial; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          # Every produced APK has a build-key signature; target modules must match image kernel ABI.
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
+          test -s ../FORMAL-APK-VERIFY.txt
+          kernel_abi="$(awk '$1=="kernel"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
+          test -n "$kernel_abi"
+          printf '%s\n' "$kernel_abi" > ../FORMAL-KERNEL-ABI.txt
+          python3 - "$root" "$apk" "$kernel_abi" <<'KMOD_ABI_GATE'
+          import pathlib,subprocess,sys
+          root,apk,abi=sys.argv[1:]
+          modules=list(pathlib.Path('bin/targets/airoha/an7583/packages').glob('kmod-*.apk'))
+          assert modules, 'No same-build module APKs'
+          for path in modules:
+              out=subprocess.check_output([apk,'--keys-dir',root+'/etc/apk/keys','--no-network','adbdump',str(path)],text=True)
+              assert ('kernel='+abi) in out,(path,abi)
+          KMOD_ABI_GATE
+          grep -Fx 'CONFIG_USE_APK=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          make package/index
+          test -n "$(find bin -type f -name packages.adb -print -quit)"
+          printf 'Formal FIT bytes: %s\nCore apps, USB/IP, and Wi-Fi included; OAF/extra multicast/themes same-build optional only.\n' "$size" > ../image-content.txt
+
+      - name: 汇总产物
+        run: |
+          OUT=openwrt/bin/targets/airoha/an7583
+          mkdir -p release/firmware release/apk release/build-info
+          # 只要刷机用的 sysupgrade.itb。不放：initramfs 恢复镜像（刷机用不到，私有仓库 artifact 空间小）；
+          # PonWrt 自己的 -ubi-preloader.bin / -ubi-bl31-uboot.fip（主线 U-Boot，不带网页恢复，刷机用 flash-tools/ 里的）
+          find "$OUT" -maxdepth 1 -type f -name '*nokia_xg-040g-mf-ubi*' \
+               ! -name '*initramfs*' ! -name '*preloader*' ! -name '*.fip' -exec cp {} release/firmware/ \;
+          (cd release/firmware && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
+          cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
+          cp openwrt/.config release/build-info/build.config
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt release/build-info/
+          # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
+          (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
+          mkdir -p release/apk/geo
+          cp openwrt/offline-geo/*.dat release/apk/geo/
+          printf '%s\n' 'Same build only. Preserve the directory structure; use the supplied repository indexes and public keys. Download only the groups you need to install.' > release/apk/README.txt
+          (cd release/apk && find . -type f -not -name SHA256SUMS.txt -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt)
+          test -s release/apk/SHA256SUMS.txt
+          # daed 源码包放在 kenzok8 的一个滚动发布里，旧文件可能被删 → 留一份
+          mkdir -p release/source-backup
+          cp openwrt/dl/dae-src-*.tar.gz release/source-backup/ 2>/dev/null || true
+          find release -type f | sort
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-formal-full-and-offline-apk
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+      # 只要刷机文件时下这个（约 50 MB）：sysupgrade.itb + SHA256SUMS.txt
+      - name: 单独上传刷机文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-formal-full-firmware
+          path: release/firmware/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 单独上传同批离线 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-formal-optional-apk
+          path: release/apk/
+          if-no-files-found: error
+          retention-days: 7
+ "$RUNNER_TEMP/040-console.txt"
+          unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
           root="$RUNNER_TEMP/040-rootfs"
           grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"
           for svc in dae honk adguardhome usbipd; do test -x "$root/etc/init.d/$svc"; done
