@@ -13,7 +13,7 @@ name: 040GMF formal full image · jrccp (gated candidate)
 on:
   push:
     branches: [040gmf-formal-full-20261221]
-    paths: ['.github/workflows/build-040gmf.yml']
+    paths: ['.github/workflows/build-040gmf.yml', 'packages/adguardhome/Makefile']
   workflow_dispatch:
     inputs:
       geosite_tag:
@@ -155,6 +155,7 @@ jobs:
 
       - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse、adguardhome 官方程序版）
         run: |
+          test "$(git hash-object packages/adguardhome/Makefile)" = 968de9d5b9101c7c19bfbd03944ba19bfccb1996
           mkdir -p openwrt/package/wood
           cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse packages/adguardhome openwrt/package/wood/
           # AGH 用官方编好的程序（packages/adguardhome），不用源里从源码编的包；
@@ -281,7 +282,7 @@ jobs:
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.1.0-r2')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.1.0-r2'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
@@ -356,6 +357,20 @@ jobs:
           # 只删 dl 顶层下载失败留下的小文件。不能递归删：会删掉 dl/go-mod-cache 里不到 1 KB 的 .go 文件，
           # 12-16 运行 #4（AGH）、#6（daed）就是这样编译失败的
           find dl -maxdepth 1 -type f -size -1024c -delete
+
+      - name: Verify pinned AdGuard Home release and recipe extraction before full compile
+        run: |
+          set -euo pipefail
+          cd openwrt
+          agh="dl/AdGuardHome_linux_arm64-v1.0.2.tar.gz"
+          printf '%s  %s\n' 811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835 "$agh" | sha256sum -c
+          install -d "$RUNNER_TEMP/agh-preflight"
+          tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-preflight"
+          test -x "$RUNNER_TEMP/agh-preflight/AdGuardHome"
+          test -s "$RUNNER_TEMP/agh-preflight/LICENSE.txt"
+          LC_ALL=C readelf -h "$RUNNER_TEMP/agh-preflight/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
+          grep -F "option enabled '0'" package/wood/adguardhome/files/adguardhome.conf
+          grep -F "PROG=/usr/bin/AdGuardHome" package/wood/adguardhome/files/adguardhome.init
 
       - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
         id: make
@@ -604,7 +619,8 @@ jobs:
 
       - name: 核心 UBI 审计与同批离线包验收
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Final image gate line ${LINENO}, exit ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
           cd openwrt
           shopt -s nullglob
           out=bin/targets/airoha/an7583
@@ -682,6 +698,14 @@ jobs:
           for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/libexec/rpcd/usbip-control; do test -x "$root/$f"; done
           for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
           for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          # Verify the final embedded executable is exactly the pinned upstream payload.
+          agh="dl/AdGuardHome_linux_arm64-v1.0.2.tar.gz"
+          printf '%s  %s\n' 811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835 "$agh" | sha256sum -c
+          install -d "$RUNNER_TEMP/agh-final-reference"
+          tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-final-reference"
+          cmp "$RUNNER_TEMP/agh-final-reference/AdGuardHome" "$root/usr/bin/AdGuardHome"
+          LC_ALL=C readelf -h "$root/usr/bin/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
+          sha256sum "$root/usr/bin/AdGuardHome" > ../FORMAL-ADGUARDHOME.txt
           grep -F "option active_backend 'dae'" "$root/etc/config/daede"
           grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
           grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
@@ -734,6 +758,23 @@ jobs:
           test -n "$(find bin -type f -name packages.adb -print -quit)"
           printf 'Formal FIT bytes: %s\nCore apps, USB/IP, and Wi-Fi included; OAF/extra multicast/themes same-build optional only.\n' "$size" > ../image-content.txt
 
+      - name: Preserve final audit records on failure (no flashable image)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-formal-audit-failure
+          path: |
+            CORE-FIT.txt
+            CORE-ELF-SECTIONS.txt
+            CORE-USB-SERDES.txt
+            CORE-USB-WIFI.txt
+            FORMAL-ADGUARDHOME.txt
+            FORMAL-IMAGE-PACKAGES.txt
+            FORMAL-APK-VERIFY.txt
+            FORMAL-KERNEL-ABI.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: 汇总产物
         run: |
           OUT=openwrt/bin/targets/airoha/an7583
@@ -746,7 +787,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
