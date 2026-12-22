@@ -8,12 +8,12 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: 040GMF formal full image · jrccp (gated candidate)
+name: 040GMF formal full · jrccp · USB/IP per-device & multidial candidate
 
 on:
   push:
-    branches: [040gmf-formal-full-20261221]
-    paths: ['.github/workflows/build-040gmf.yml', 'packages/adguardhome/Makefile']
+    branches: [040gmf-multi-usb-20261223-v4]
+    paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**']
   workflow_dispatch:
     inputs:
       geosite_tag:
@@ -80,19 +80,24 @@ jobs:
           clang --version | head -n1
           llvm-strip --version | head -n1
 
-      - name: Verify USB/IP source and management LAN printer guard before compiling
+      - name: Preflight USB/IP actual protocol + namespace + per-device UI before compiling
         run: |
           set -euo pipefail
-          base64 -d sources/usbip-control-231.zip.b64 > "$RUNNER_TEMP/usbip-control.zip"
-          printf '%s  %s\n' 95f4f41961e464bc05aea379703e1d45f3986f9dc714bd354e6324519c121b51 "$RUNNER_TEMP/usbip-control.zip" | sha256sum -c
-          unzip -q "$RUNNER_TEMP/usbip-control.zip" 'packages/*' -d "$RUNNER_TEMP/usbip"
-          usb="$RUNNER_TEMP/usbip/packages/luci-app-usbip-control"
-          python3 scripts/prepare-040-usbip.py "$usb"
-          cd "$usb"
-          python3 tests/check.py
-          node tests/check-view.js
+          cd packages/luci-app-usbip-control
+          for f in root/usr/libexec/usbip-control/*.sh root/usr/libexec/rpcd/usbip-control root/etc/init.d/*; do sh -n "$f"; done
+          node --check htdocs/luci-static/resources/view/usbip-control.js
+          node tests/test-view.js htdocs/luci-static/resources/view/usbip-control.js
+          sh tests/trusted-interface.sh
+          sh tests/routed-scope.sh
+          sh tests/test-policy.sh
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-production"
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror -DUSBIP_TEST src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-test"
+          if strings "$RUNNER_TEMP/gateway-production" | grep -- '--namespace-test'; then exit 1; fi
+          python3 tests/test_gateway_fixture.py "$RUNNER_TEMP/gateway-test"
+          chmod 755 tests/fake-native.py
+          sudo python3 tests/test-native-isolation.py "$RUNNER_TEMP/gateway-test" tests/fake-native.py
           sudo apt-get install -y nftables
-          sudo bash tests/firewall-netns.sh
+          sudo bash tests/test-nft-netns.sh
 
       - name: 拉取 PonWrt（锁定提交）
         run: |
@@ -167,7 +172,10 @@ jobs:
           # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
           chmod 755 openwrt/package/wood/honk/files/honk.init \
                     openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
-          cp -a "$RUNNER_TEMP/usbip/packages/luci-app-usbip-control" openwrt/package/wood/
+          cp -a packages/luci-app-usbip-control openwrt/package/wood/
+          chmod 755 openwrt/package/wood/luci-app-usbip-control/root/usr/libexec/rpcd/usbip-control \
+                    openwrt/package/wood/luci-app-usbip-control/root/usr/libexec/usbip-control/watchdog.sh \
+                    openwrt/package/wood/luci-app-usbip-control/root/etc/init.d/*
           python3 scripts/prepare-040-proxy.py openwrt
           # The daed directory is only the UI installer template, not a package.
           install -d openwrt/package/wood/daed/files
@@ -191,10 +199,7 @@ jobs:
           sh -n openwrt/package/wood/dae/files/dae.init
           sh -n openwrt/package/wood/honk/files/honk.init
           sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
-          grep -Fx 'START=80' openwrt/feeds/packages/net/usbip/files/usbipd.init
-          if grep -q '^boot()' openwrt/feeds/packages/net/usbip/files/usbipd.init; then exit 1; fi
-          printf '\n# Never start before the LuCI firewall guard grants a peer.\nboot() { return 0; }\n' >> openwrt/feeds/packages/net/usbip/files/usbipd.init
-          printf "config server\n\toption enable '1'\n\toption port '3240'\n\toption ipv4 '1'\n\toption ipv6 '0'\n" > openwrt/feeds/packages/net/usbip/files/usbipd.conf
+          python3 scripts/stage-040-multi.py openwrt packages/luci-app-jrccp-multidial
           # No prior autobind script is permitted anywhere in the build.
           find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
           rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
@@ -220,7 +225,7 @@ jobs:
           old = chr(36) + '(3)'
           marker = 'if ! echo " ' + old + ' " | grep -q'
           assert s.count(marker) == 1, 'Unsupported rootfs init enable hook'
-          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy dae daed honk adguardhome usbipd')))
+          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy dae daed honk adguardhome usbipd usbip-control-gateway usbip-control-watchdog')))
           ROOTFS_040
 
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
@@ -249,19 +254,19 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full'
+          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft'
           APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
-          APP_EXCLUDED='daed luci-app-daed luci-app-dae mwan3 luci-app-mwan3 luci-app-syncdial luci-app-xwan luci-app-jrccp-multidial'
+          APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
           done
           for pkg in $APP_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
           for pkg in $APP_OPTIONAL; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
           for pkg in $APP_EXCLUDED; do printf '# CONFIG_PACKAGE_%s is not set\n' "$pkg" >> .config; done
-          for key in PACKAGE_luci-app-daede_daed PACKAGE_luci-app-daede_dae DAE_USE_KERNEL_BTF DAE_USE_VMLINUX_BTF DAED_USE_KERNEL_BTF DAED_USE_VMLINUX_BTF BPF_TOOLCHAIN_HOST_PATH KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_DEBUG_INFO_REDUCED KERNEL_XDP_SOCKETS KERNEL_BPF_EVENTS KERNEL_KPROBES KERNEL_CGROUP_BPF; do
+          for key in PACKAGE_luci-app-daede_daed PACKAGE_luci-app-daede_dae DAE_USE_KERNEL_BTF DAE_USE_VMLINUX_BTF DAED_USE_KERNEL_BTF DAED_USE_VMLINUX_BTF BPF_TOOLCHAIN_HOST_PATH LUCI_LANG_zh_Hans KERNEL_NAMESPACES KERNEL_NET_NS KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_DEBUG_INFO_REDUCED KERNEL_XDP_SOCKETS KERNEL_BPF_EVENTS KERNEL_KPROBES KERNEL_CGROUP_BPF; do
             sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
           done
-          printf 'CONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\nCONFIG_KERNEL_DEBUG_INFO=y\nCONFIG_KERNEL_DEBUG_INFO_BTF=y\n# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_KERNEL_XDP_SOCKETS=y\nCONFIG_KERNEL_BPF_EVENTS=y\nCONFIG_KERNEL_KPROBES=y\nCONFIG_KERNEL_CGROUP_BPF=y\n' >> .config
+          printf 'CONFIG_LUCI_LANG_zh_Hans=y\nCONFIG_KERNEL_NAMESPACES=y\nCONFIG_KERNEL_NET_NS=y\nCONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\nCONFIG_KERNEL_DEBUG_INFO=y\nCONFIG_KERNEL_DEBUG_INFO_BTF=y\n# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_KERNEL_XDP_SOCKETS=y\nCONFIG_KERNEL_BPF_EVENTS=y\nCONFIG_KERNEL_KPROBES=y\nCONFIG_KERNEL_CGROUP_BPF=y\n' >> .config
           # USB Wi-Fi common STA adapters embedded; less common Wi-Fi 6/7 and
           # Travelmate offered as same-build offline packages. No default SSID.
           USB_WIFI_CORE='wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware'
@@ -282,7 +287,7 @@ jobs:
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.1.0-r2'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
@@ -294,6 +299,7 @@ jobs:
           grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
           grep -Fx 'CONFIG_PACKAGE_luci-app-daede_dae=y' .config
           grep -Fx 'CONFIG_DAE_USE_KERNEL_BTF=y' .config
+          grep -Fx 'CONFIG_KERNEL_NET_NS=y' .config
           if grep -Eq '^CONFIG_(DAE_USE_VMLINUX_BTF|PACKAGE_luci-app-daede_daed|PACKAGE_daed)=[ym]$' .config; then exit 1; fi
           printf '%s\n' $APP_CORE > ../FORMAL-CORE-PACKAGES.txt
           printf '%s\n' $APP_OPTIONAL > ../FORMAL-OPTIONAL-PACKAGES.txt
@@ -638,14 +644,14 @@ jobs:
           for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full; do
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
           for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
             if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
             test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
-          for pkg in daed luci-app-daed luci-app-dae mwan3 luci-app-mwan3 luci-app-syncdial luci-app-xwan luci-app-jrccp-multidial; do
+          for pkg in daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy; do
             if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
             test -z "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
@@ -683,6 +689,8 @@ jobs:
           USB_SCU_AUDIT
           sha256sum "$scu" "$phy" > ../CORE-USB-SERDES.txt
           grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
+          grep -Fx 'CONFIG_NET_NS=y' "${cfg[0]}"
+          grep -Fx 'CONFIG_NAMESPACES=y' "${cfg[0]}"
           # Extract the actual FIT filesystem payload, never substitute a staging target.
           fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
           test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
@@ -693,9 +701,9 @@ jobs:
           unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
           root="$RUNNER_TEMP/040-rootfs"
           grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"
-          for svc in dae honk adguardhome usbipd; do test -x "$root/etc/init.d/$svc"; done
-          for svc in appfilter mwan3 omcproxy daed; do test ! -e "$root/etc/init.d/$svc"; done
-          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/libexec/rpcd/usbip-control; do test -x "$root/$f"; done
+          for svc in dae honk adguardhome usbipd mwan3 usbip-control-gateway usbip-control-watchdog; do test -x "$root/etc/init.d/$svc"; done
+          for svc in appfilter omcproxy daed; do test ! -e "$root/etc/init.d/$svc"; done
+          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/sbin/usbip-gateway usr/libexec/rpcd/usbip-control usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/jrccp.multidial usr/libexec/jrccp-proxy-exclusive; do test -x "$root/$f"; done
           for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
           for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
           # Verify the final embedded executable is exactly the pinned upstream payload.
@@ -707,13 +715,29 @@ jobs:
           LC_ALL=C readelf -h "$root/usr/bin/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
           sha256sum "$root/usr/bin/AdGuardHome" > ../FORMAL-ADGUARDHOME.txt
           grep -F "option active_backend 'dae'" "$root/etc/config/daede"
+          grep -F "option enable '0'" "$root/etc/config/usbipd"
           grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
           grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
           grep -F "option port '3240'" "$root/etc/config/usbipd"
-          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' \) -print -quit)"
-          grep -F 'iifname . ip saddr @usbip_control_peers tcp dport 3240 return' "$root/etc/nftables.d/90-usbip-control.nft"
+          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' -o -name 'S*usbip-control-gateway' -o -name 'S*usbip-control-watchdog' -o -name 'S*mwan3' \) -print -quit)"
+          grep -F 'tcp dport 3240 jump usbip_control_v4_grants' "$root/etc/nftables.d/90-usbip-control.nft"
           grep -F 'tcp dport 3240 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3241 drop' "$root/etc/nftables.d/90-usbip-control.nft"
           grep -F '0bda:8179' "$root/usr/libexec/usbip-control/server.sh"
+          grep -F 'return 1' "$root/etc/init.d/usbipd"
+          grep -F 'option mmx_mask' "$root/etc/config/mwan3"
+          test "$(grep -cF "option enabled '0'" "$root/etc/config/mwan3")" = 8
+          if grep -F "option enabled '1'" "$root/etc/config/mwan3"; then exit 1; fi
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/mwan3"
+          grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/honk"
+          LC_ALL=C readelf -h "$root/usr/sbin/usbip-gateway" | grep -E 'Machine:[[:space:]]*AArch64'
+          if strings "$root/usr/sbin/usbip-gateway" | grep -- '--namespace-test'; then exit 1; fi
+          for f in usr/libexec/usbip-control/server.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft; do
+            cmp "package/wood/luci-app-usbip-control/root/$f" "$root/$f"
+          done
+          cmp package/wood/luci-app-usbip-control/htdocs/luci-static/resources/view/usbip-control.js "$root/www/luci-static/resources/view/usbip-control.js"
+          sha256sum "$root/usr/sbin/usbip-gateway" "$root/usr/libexec/rpcd/usbip-control" "$root/www/luci-static/resources/view/usbip-control.js" > ../FORMAL-USBIP-V4.txt
           grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/dae"
           grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/honk"
           grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/dae"
@@ -722,7 +746,7 @@ jobs:
           import json,sys
           from pathlib import Path
           root=Path(sys.argv[1])
-          for name in ('luci-app-usbip-control','luci-app-daede','luci-app-honk'):
+          for name in ('luci-app-usbip-control','luci-app-daede','luci-app-honk','luci-app-jrccp-multidial'):
               for base in ('usr/share/luci/menu.d','usr/share/rpcd/acl.d'):
                   p=root/base/(name+'.json')
                   data=json.loads(p.read_text()); assert isinstance(data,dict) and data,p
@@ -735,8 +759,8 @@ jobs:
           apk="$PWD/staging_dir/host/bin/apk"
           test -x "$apk"
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
-          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae mwan3 luci-app-mwan3 luci-app-syncdial luci-app-xwan luci-app-jrccp-multidial; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
           # Every produced APK has a build-key signature; target modules must match image kernel ABI.
           find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
           test -s ../FORMAL-APK-VERIFY.txt
@@ -756,7 +780,7 @@ jobs:
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
           make package/index
           test -n "$(find bin -type f -name packages.adb -print -quit)"
-          printf 'Formal FIT bytes: %s\nCore apps, USB/IP, and Wi-Fi included; OAF/extra multicast/themes same-build optional only.\n' "$size" > ../image-content.txt
+          printf 'Formal FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; OAF/extra multicast/themes same-build optional only.\n' "$size" > ../image-content.txt
 
       - name: Preserve final audit records on failure (no flashable image)
         if: failure()
@@ -769,6 +793,7 @@ jobs:
             CORE-USB-SERDES.txt
             CORE-USB-WIFI.txt
             FORMAL-ADGUARDHOME.txt
+            FORMAL-USBIP-V4.txt
             FORMAL-IMAGE-PACKAGES.txt
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
@@ -787,7 +812,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
