@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Stage exact public LuCI themes and preserve administrator theme choices."""
+from pathlib import Path
+import subprocess,sys
+root=Path(sys.argv[1])
+argon=root/'package/wood/luci-theme-argon'
+vantage=root/'feeds/vantage/luci-theme-vantage'
+app=root/'feeds/vantage/luci-app-vantage'
+bootstrap=root/'feeds/luci/themes/luci-theme-bootstrap'
+
+def edit(p,old,new):
+    s=p.read_text()
+    assert s.count(old)==1,(p,old,s.count(old))
+    p.write_text(s.replace(old,new,1))
+
+assert 'PKG_VERSION:=3.2.3\nPKG_RELEASE:=20261222' in (argon/'Makefile').read_text()
+for p in (vantage,app):
+    assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1' in (p/'Makefile').read_text()
+# Avoid any duplicate dynamic theme recipe.
+for link in (root/'package/feeds').glob('*/luci-theme-argon'):
+    assert link.is_symlink(),link
+    link.unlink()
+# New system defaults to Argon; upgrade preserves previous user setting.
+edit(root/'feeds/luci/modules/luci-base/root/etc/config/luci',
+     '/luci-static/bootstrap','/luci-static/argon')
+a=argon/'root/etc/uci-defaults/30_luci-theme-argon'
+edit(a,'\t\tset luci.main.mediaurlbase=/luci-static/argon\n','')
+v=vantage/'root/etc/uci-defaults/30_luci-theme-vantage'
+edit(v,'''if [ "$PKG_UPGRADE" != 1 ] && [ "$new" = 1 ]; then
+	uci -q set luci.main.mediaurlbase=/luci-static/vantage || undo
+	staged="$staged luci.main.mediaurlbase"
+fi''','''# Let the owner explicitly select the optional theme; preserve current choice.''')
+for p in (a,v):
+    subprocess.run(['sh','-n',p],check=True)
+    assert 'set luci.main.mediaurlbase=' not in p.read_text()
+badge='<span class="jrccp-build-by">build by jrccp</span>'
+for name,base,anchor in (
+    ('argon',argon,'<!-- Logo End -->'),
+    ('vantage',vantage,'<script src="{{ media }}/login.js"></script>'),
+    ('bootstrap',bootstrap,'<button class="btn cbi-button-positive important">'),
+):
+    p=base/'ucode/template/themes'/name
+    edit(p/'sysauth.ut',anchor,badge+'\n'+anchor)
+    edit(p/'footer.ut','</footer>',badge+'\n</footer>')
+    assert (p/'sysauth.ut').read_text().count(badge)==1
+    assert (p/'footer.ut').read_text().count(badge)==1
+banner=root/'package/base-files/files/etc/banner'
+s=banner.read_text();assert 'build by jrccp' not in s
+banner.write_text(s+' build by jrccp\n')
+# Always keep the compact recovery theme; Vantage remains same-build offline
+# APK to protect the original 60MiB FIT partition cap.
+for p in (argon/'htdocs/luci-static/argon/css/cascade.css',
+          bootstrap/'htdocs/luci-static/bootstrap/cascade.css',
+          vantage/'htdocs/luci-static/vantage/vantage.css',
+          vantage/'htdocs/luci-static/vantage/login.js'):
+    assert p.is_file() and p.stat().st_size>0,p
+subprocess.run(['node','--check',vantage/'htdocs/luci-static/vantage/login.js'],check=True)
+print('PASS pinned Argon 3.2.3, Vantage 1.4.1, Bootstrap fallback, factory theme default and owner choice preserved, branded login/footer/banner')

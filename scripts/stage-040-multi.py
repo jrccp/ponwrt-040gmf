@@ -11,7 +11,12 @@ def edit(p,old,new):
     p.write_text(t.replace(old,new,1))
 mp=dest/'luci-app-jrccp-multidial'
 shutil.copytree(src,mp)
-edit(mp/'Makefile','PKG_RELEASE:=1','PKG_RELEASE:=2')
+# PonWrt include/scan.mk discovers explicit textual BuildPackage markers.
+# Preserve a fixed package declaration rather than assuming luci.mk alone scans.
+recipe=(mp/'Makefile').read_text()
+assert 'PKG_NAME:=luci-app-jrccp-multidial' in recipe
+assert 'PKG_VERSION:=0.1.0\nPKG_RELEASE:=2' in recipe
+assert '$(eval $(call BuildPackage,luci-app-jrccp-multidial))' in recipe
 backend=mp/'root/usr/libexec/rpcd/jrccp.multidial'
 edit(backend,'setopt "network.$w.defaultroute" 0 && setopt "network.$w.peerdns" 0',
      'setopt "network.$w.defaultroute" 1 && setopt "network.$w.ip4table" 500 && setopt "network.$w.peerdns" 0')

@@ -171,6 +171,14 @@ jobs:
           # 服务脚本、UCI 等照用源里（packages 提交 1b1c520）的 files/
           cd openwrt
           ./scripts/feeds uninstall adguardhome
+          # Preserve a single pinned AGH recipe even if feeds uninstall reports
+          # an already-unindexed package while the generated symlink remains.
+          for link in package/feeds/*/adguardhome; do
+            if [ -e "$link" ] || [ -L "$link" ]; then
+              test -L "$link"
+              rm -- "$link"
+            fi
+          done
           cp -a feeds/packages/net/adguardhome/files package/wood/adguardhome/
           cd ..
           # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
@@ -205,6 +213,12 @@ jobs:
           sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
           python3 scripts/stage-040-multi.py openwrt packages/luci-app-jrccp-multidial
           python3 scripts/test-040-mwan3-gate.py openwrt
+          git init openwrt/package/wood/luci-theme-argon
+          git -C openwrt/package/wood/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
+          git -C openwrt/package/wood/luci-theme-argon fetch --depth 1 origin ffddd4c3c27c55031881c7e7906f649206c4ee04
+          git -C openwrt/package/wood/luci-theme-argon checkout --detach FETCH_HEAD
+          test "$(git -C openwrt/package/wood/luci-theme-argon rev-parse HEAD)" = ffddd4c3c27c55031881c7e7906f649206c4ee04
+          python3 scripts/stage-040-themes.py openwrt
           # No prior autobind script is permitted anywhere in the build.
           find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
           rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
@@ -259,9 +273,9 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft'
+          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap'
           APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
-          APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy'
+          APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
           done
@@ -282,17 +296,26 @@ jobs:
           for pkg in $USB_WIFI_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
           for pkg in $USB_WIFI_EXTRA; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
           make defconfig
-          for pkg in $USB_WIFI_CORE; do grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config; done
-          for pkg in $USB_WIFI_EXTRA; do grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config; done
-          for pkg in $APP_CORE; do grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config; done
-          for pkg in $APP_OPTIONAL; do grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config; done
-          for pkg in $APP_EXCLUDED; do if grep -Eq "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then exit 1; fi; done
+          # Exact gates with complete diagnostics (do not stop at the first missing package).
+          bad=0
+          for pkg in $USB_WIFI_CORE $APP_CORE; do
+            if ! grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config; then echo "MISSING CORE: $pkg"; bad=1; fi
+          done
+          for pkg in $USB_WIFI_EXTRA $APP_OPTIONAL; do
+            if ! grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config; then echo "MISSING OPTIONAL: $pkg"; bad=1; fi
+          done
+          for pkg in $APP_EXCLUDED; do
+            if grep -Eq "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then echo "FORBIDDEN: $pkg"; bad=1; fi
+          done
+          cp .config ../FORMAL-DEFCONFIG.txt
+          cp tmp/.packageinfo ../FORMAL-PACKAGEINFO.txt
+          test "$bad" = 0
           # Strict registry gate before checking backend selection.
           python3 - <<'SOURCE_REGISTRY_040'
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r1')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
@@ -305,6 +328,7 @@ jobs:
           grep -Fx 'CONFIG_PACKAGE_luci-app-daede_dae=y' .config
           grep -Fx 'CONFIG_DAE_USE_KERNEL_BTF=y' .config
           grep -Fx 'CONFIG_KERNEL_NET_NS=y' .config
+          grep -Fx 'CONFIG_LUCI_LANG_zh_Hans=y' .config
           if grep -Eq '^CONFIG_(DAE_USE_VMLINUX_BTF|PACKAGE_luci-app-daede_daed|PACKAGE_daed)=[ym]$' .config; then exit 1; fi
           printf '%s\n' $APP_CORE > ../FORMAL-CORE-PACKAGES.txt
           printf '%s\n' $APP_OPTIONAL > ../FORMAL-OPTIONAL-PACKAGES.txt
@@ -325,6 +349,17 @@ jobs:
           grep -Fx 'CONFIG_PACKAGE_kmod-airoha-xpon=y' .config
           grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
           grep -E '^(# )?CONFIG_(TARGET_DEVICE_airoha|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_KPROBES|KERNEL_XDP_SOCKETS|USE_LLVM_HOST|PACKAGE_daed|PACKAGE_luci-app-daede|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_adguardhome|PACKAGE_luci-app-iptv)[_=a-zA-Z0-9-]*( |=)' .config
+
+      - name: Preserve failed config solver diagnostics (no image)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-config-failure
+          if-no-files-found: ignore
+          path: |
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
+            openwrt/logs/package/wood/luci-app-jrccp-multidial/
 
       - name: rootfs 覆盖文件（首启脚本 + Loyalsoldier geo 数据）
         run: |
@@ -649,14 +684,14 @@ jobs:
           for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft; do
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
           for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
             if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
             test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
-          for pkg in daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy; do
+          for pkg in daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do
             if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
             test -z "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
@@ -750,6 +785,31 @@ jobs:
           grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/honk"
           grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/dae"
           grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/honk"
+          # Verify the actual FIT filesystem, not just staged theme sources.
+          grep -F "option mediaurlbase '/luci-static/argon'" "$root/etc/config/luci"
+          grep -F 'build by jrccp' "$root/etc/banner"
+          test -s "$root/www/luci-static/argon/css/cascade.css"
+          test -s "$root/www/luci-static/bootstrap/cascade.css"
+          for theme in argon bootstrap; do
+            for tpl in sysauth footer; do
+              test -s "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut"
+              grep -aF 'build by jrccp' "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut" >/dev/null
+            done
+          done
+          test -s "$root/usr/lib/lua/luci/i18n/argon-config.zh-cn.lmo"
+          # Argon deliberately ships source templates for ABI compatibility.
+          # Parse the actual embedded templates using the build's ucode host
+          # compiler, without executing router login/ubus calls in the runner.
+          ucode_host=
+          for f in staging_dir/hostpkg/bin/ucode staging_dir/host/bin/ucode; do
+            if [ -x "$f" ]; then ucode_host="$f"; break; fi
+          done
+          test -x "$ucode_host"
+          for tpl in sysauth footer; do
+            "$ucode_host" -T, -s -cno-interp,dynlink=luci.core,dynlink=fs,dynlink=uci,dynlink=luci.argon-branding,dynlink=ubus,dynlink=digest,dynlink=log,dynlink=nl80211,dynlink=resolv,dynlink=rtnl,dynlink=uloop -o "$RUNNER_TEMP/argon-$tpl.uc" "$root/usr/share/ucode/luci/template/themes/argon/$tpl.ut"
+            test -s "$RUNNER_TEMP/argon-$tpl.uc"
+          done
+
           python3 - "$root" <<'JSON_GATE'
           import json,sys
           from pathlib import Path
@@ -767,8 +827,22 @@ jobs:
           apk="$PWD/staging_dir/host/bin/apk"
           test -x "$apk"
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
-          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          grep -E '^luci-(theme-argon|theme-bootstrap|i18n-argon-config-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
+          # Vantage is built and signed but intentionally stays a same-build optional APK.
+          # Verify exact selected versions and actual packaged paths from APK metadata.
+          for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+            mapfile -t found < <(find bin -type f -name "$pkg-1.4.1-r1*.apk" | sort)
+            test "${#found[@]}" = 1
+            "$apk" --keys-dir "$root/etc/apk/keys" --no-network adbdump "${found[0]}" > "$RUNNER_TEMP/$pkg.adbdump"
+            grep -F '1.4.1-r1' "$RUNNER_TEMP/$pkg.adbdump"
+            sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
+          done
+          grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          grep -F 'footer.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          grep -F 'vantage.css' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           # Every produced APK has a build-key signature; target modules must match image kernel ABI.
           find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
           test -s ../FORMAL-APK-VERIFY.txt
@@ -788,7 +862,7 @@ jobs:
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
           make package/index
           test -n "$(find bin -type f -name packages.adb -print -quit)"
-          printf 'Formal FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; OAF/extra multicast/themes same-build optional only.\n' "$size" > ../image-content.txt
+          printf 'Formal FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon and Bootstrap embedded; Vantage/OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
       - name: Preserve final audit records on failure (no flashable image)
         if: failure()
@@ -802,6 +876,7 @@ jobs:
             CORE-USB-WIFI.txt
             FORMAL-ADGUARDHOME.txt
             FORMAL-USBIP-V4.txt
+            FORMAL-LUCI-THEMES.txt
             FORMAL-IMAGE-PACKAGES.txt
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
@@ -820,7 +895,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo

@@ -37,3 +37,7 @@ node tests/test_view.js
 python3 tests/test_mock.py
 ```
 模拟后端通过实际 rpcd list/call 参数入口执行 shell，替换为隔离的 UCI/ubus/jsonfilter mock，不是实机；实际 LuCI JS 通过 DOM/rpc mock 执行用户操作，非浏览器/真实 rpcd。实际 APK 构建、真实 UCI 语法兼容、mwan3 分流、光口 PPPoE 多会话与 231 刷机后访问均需要分别验证；不能将模拟测试写成实机通过。
+
+
+### 040MF adaptation
+Source logic originates from jrccp/wrt-re-ss-01@94e565c18c76c97f1fb49e74c84be8ba1eb7b150. The 0.1.0-r2 explicit package recipe uses the OpenWrt scanner-compatible BuildPackage declaration (same approach as jrccp/wrt-dial-x86), includes the opt-in MWAN3 interface, and retains all original required dependencies. During staging, extra IPv4 PPPoE sessions use table 500 and the LuCI text distinguishes independent MWAN3 load balancing; no automatic PPPoE activation or IPv6-PD/aggregate single connection promises.
