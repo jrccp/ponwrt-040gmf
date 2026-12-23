@@ -1,4 +1,5 @@
 # by wood 自用：PonWrt（XG-040G-MF，光口可用）+ daed / honk 二选一（内核 BTF）+ AdGuard Home + IPTV
+# r77 is a community test candidate, not a release for unattended flashing.
 # 所有上游都锁定到具体提交；产物只放 Actions artifact，不发公开 Release；仓库里没有任何账号、密码、节点
 # 推到 GitHub 前把本文件放到 .github/workflows/build-040gmf.yml
 # 私有仓库的 GitHub 编译机只有 2 核，一个任务最多 6 小时编不完 → 分三段：
@@ -13,7 +14,7 @@ name: 040GMF r77 community candidate · jrccp · PON & LuCI feature gates
 on:
   push:
     branches: [040gmf-r77-20261224]
-    paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**']
+    paths: ['.github/workflows/build-040gmf.yml', 'feeds.conf', 'configs/**', 'packages/**', 'scripts/**']
   workflow_dispatch:
     inputs:
       geosite_tag:
