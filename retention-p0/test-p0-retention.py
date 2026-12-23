@@ -73,6 +73,19 @@ with tempfile.TemporaryDirectory(prefix="retention-other-") as temp:
   guarded="90-luci-app-daede-init" if b=="040" else "99_migrate_nikki"
   ok(b+" risky retained migration deferred",sh(helper,r,f'JRCCP_BOOT_MODE=retained; jrccp_default_action "{guarded}"').stdout.strip()=="skip")
   ok(b+" fresh migration allowed",sh(helper,r,f'JRCCP_BOOT_MODE=fresh; jrccp_default_action "{guarded}"').stdout.strip()=="run")
+  q=sh(helper,r,'jrccp_filter_backup_list',"/tmp/usbip-state\n./tmp/usbip-state\n./var/run/usbip-control-v4/owned\n/etc/config/network\n/usr/share/rpcd/old.uc\n")
+  ok(b+" filter excludes runtime leases and stale rpcd code",q.returncode==0 and q.stdout.strip()=="/etc/config/network")
+  q=sh(helper,r,f'jrccp_select_current_data "$r" "{board}"',"/etc/config/network\n")
+  ok(b+" leaf-only selected ordinary config",q.returncode==0 and q.stdout.strip()=="/etc/config/network")
+  q=sh(helper,r,f'jrccp_select_current_data "$r" "{board}"',"/etc/config/\n")
+  ok(b+" recursive conffile directory rejected before archive",q.returncode!=0)
+  (r/"etc/config/arbitrary-link").symlink_to("network")
+  q=sh(helper,r,f'jrccp_select_current_data "$r" "{board}"',"/etc/config/arbitrary-link\n")
+  ok(b+" arbitrary configuration symlink requires migration",q.returncode!=0)
+  (r/"etc/samba").mkdir(parents=True)
+  (r/"etc/samba/smb.conf").symlink_to("/var/etc/smb.conf")
+  q=sh(helper,r,f'jrccp_select_current_data "$r" "{board}"',"/etc/samba/smb.conf\n")
+  ok(b+" Samba generated runtime link omission only admitted for 233",(q.returncode==0 and not q.stdout) if b=="233" else q.returncode!=0)
   if b=="040":
    # Replay exact patched upstream migration with paths relocated and UCI stub.
    agh=stage/"package/wood/adguardhome/files/adguardhome.defaults"

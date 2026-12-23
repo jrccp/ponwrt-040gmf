@@ -52,7 +52,9 @@ if A.board=="040":
  helper=once(helper,"90-luci-app-daede-init|99-usbip-control-no-boot|991_custom_settings","90-luci-app-daede-init|991_custom_settings")
 if A.board=="233":
  helper=once(helper,"99_init_nikki|99_firewall_nikki|99_migrate_nikki|991_custom_settings","99_init_nikki|99_migrate_nikki|991_custom_settings")
-helper += exact(H/"archive-guard.sh","76e125f38d3b67921d9b482974a1a18ad64ae53f896272da9724a2697d236190")
+helper=once(helper,'function normalized(p){sub(/^\\//,"",p);return p}','function normalized(p){while(sub(/^\\.\\//,"",p)){};sub(/^\\//,"",p);return p}')
+helper=once(helper,'if(p~/^(etc','if(p~/^(tmp|run|proc|sys|dev|overlay|rom)(\\/|$)|^var\\/(run|lock|tmp)(\\/|$)|^usr\\/share\\/(rpcd|ucode|luci)(\\/|$)/) next;\n        if(p~/^(etc')
+helper += exact(H/"archive-guard.sh","34281cd8e55a538ef74988e443a999084ff04406bb55d648350db63c61d9a957")
 safe_write(OVER/"usr/libexec/jrccp-retention.sh",helper,0o755)
 p="lib/preinit/80_mount_root";s=old[p]
 s=once(s,'\tmount_root start "$(compose_rootfs_mount_options)"\n\tboot_run_hook preinit_mount_root','''\tmount_root start "$(compose_rootfs_mount_options)"
@@ -65,7 +67,7 @@ s=once(s,'\t\tsync\n\t}\n}','''\t\tsync
 \t}
 \tjrccp_preinit_note "" "$jrccp_class" || echo "jrccp retention: classification write failed; defaults blocked"
 }''')
-s=once(s,'\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {','\t# A malformed or untrusted archive is never extracted into the new root.\n\t# A rejected archive stays present locally for maintenance/recovery; no factory defaults run.\n\tif [ "$jrccp_class" = archive ]; then\n\t\tif { [ -e /sysupgrade.tgz ] && [ -e /tmp/sysupgrade.tar ]; } ||\n\t\t   { [ -e /sysupgrade.tgz ] && ! jrccp_validate_archive /sysupgrade.tgz gzip; } ||\n\t\t   { [ -e /tmp/sysupgrade.tar ] && ! jrccp_validate_archive /tmp/sysupgrade.tar plain; } ||\n\t\t   { [ ! -f /sysupgrade.tgz ] && [ ! -f /tmp/sysupgrade.tar ]; }; then\n\t\t\tjrccp_preinit_note "" archive || :\n\t\t\techo "jrccp retention: backup rejected, manual recovery required"\n\t\t\treturn 0\n\t\tfi\n\tfi\n\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {')
+s=once(s,'\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {','\t# A malformed or untrusted archive is never extracted into the new root.\n\t# A rejected archive stays present locally for maintenance/recovery; no factory defaults run.\n\tif [ "$jrccp_class" = archive ]; then\n\t\tif { [ -e /sysupgrade.tgz ] && [ -e /tmp/sysupgrade.tar ]; } ||\n\t\t   { [ -e /sysupgrade.tgz ] && ! jrccp_validate_archive /sysupgrade.tgz gzip "$(cat /tmp/sysinfo/board_name)"; } ||\n\t\t   { [ -e /tmp/sysupgrade.tar ] && ! jrccp_validate_archive /tmp/sysupgrade.tar plain "$(cat /tmp/sysinfo/board_name)"; } ||\n\t\t   { [ ! -f /sysupgrade.tgz ] && [ ! -f /tmp/sysupgrade.tar ]; }; then\n\t\t\tjrccp_preinit_note "" archive || :\n\t\t\techo "jrccp retention: backup rejected, manual recovery required"\n\t\t\treturn 0\n\t\tfi\n\tfi\n\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {')
 safe_write(BASE/p,s)
 p="etc/init.d/boot";s=old[p]
 a=s.index("uci_apply_defaults() {");b=s.index("\nboot() {",a)
@@ -116,10 +118,16 @@ s=once(s,'include /lib/upgrade\n','''include /lib/upgrade
 jrccp_filter_current_backup() {
     local clean
     clean="$(mktemp /tmp/jrccp-conffiles.XXXXXX)" || return 1
-    if jrccp_filter_backup_list < "$CONFFILES" > "$clean" && mv -f "$clean" "$CONFFILES"; then
+    local confirmed
+    confirmed="$(mktemp /tmp/jrccp-confirmed.XXXXXX)" || { rm -f "$clean"; return 1; }
+    if jrccp_filter_backup_list < "$CONFFILES" > "$clean" &&
+       jrccp_select_current_data "" "$(cat /tmp/sysinfo/board_name)" < "$clean" > "$confirmed" &&
+       mv -f "$confirmed" "$CONFFILES"; then
+        rm -f "$clean"
         return 0
     fi
-    rm -f "$clean"
+    rm -f "$clean" "$confirmed"
+    echo "jrccp retention: backup data path preflight failed; inspect local file list before upgrading" >&2
     return 1
 }
 ''')
@@ -134,13 +142,13 @@ s=once(s,'\t\tif [ $ret -eq 0 ]; then\n\t\t\tfor service in /etc/init.d/*; do','
 \t\tif [ $ret -eq 0 ]; then
 \t\t\tfor service in /etc/init.d/*; do''')
 s=once(s,'if [ $CONF_BACKUP_LIST -eq 1 ]; then\n\trun_hooks "$CONFFILES" $sysupgrade_init_conffiles','if [ $CONF_BACKUP_LIST -eq 1 ]; then\n\trun_hooks "$CONFFILES" $sysupgrade_init_conffiles\n\tjrccp_filter_current_backup || exit 1')
-s=once(s,'\terr=$?\n\tset +o pipefail','\terr=$?\n\tset +o pipefail\n\tif [ "$err" = 0 ] && [ -n "$conf_tar" ]; then\n\t\tjrccp_validate_archive "$conf_tar" gzip || err=1\n\tfi')
-s=once(s,'\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR"','\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR" || exit 1\n\tjrccp_validate_archive "$CONF_TAR" gzip || {\n\t\techo "Unsafe or incomplete config archive; upgrade blocked" >&2\n\t\texit 1\n\t}')
+s=once(s,'\terr=$?\n\tset +o pipefail','\terr=$?\n\tset +o pipefail\n\tif [ "$err" = 0 ] && [ -n "$conf_tar" ]; then\n\t\tjrccp_validate_archive "$conf_tar" gzip "$(cat /tmp/sysinfo/board_name)" || err=1\n\tfi')
+s=once(s,'\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR"','\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR" || exit 1\n\tjrccp_validate_archive "$CONF_TAR" gzip "$(cat /tmp/sysinfo/board_name)" || {\n\t\techo "Unsafe or incomplete config archive; upgrade blocked" >&2\n\t\texit 1\n\t}')
 safe_write(BASE/p,s)
 # Additive paths, never replace /etc/sysupgrade.conf. User custom external data remains an explicit local preflight.
 keep_common="/etc/sysupgrade.conf\n/etc/config/network\n/etc/config/wireless\n/etc/config/firewall\n/etc/config/dhcp\n/etc/config/fstab\n/etc/config/system\n/etc/config/dropbear\n"
 extra={"040":"/etc/config/pon\n/etc/config/daede\n/etc/config/dae\n/etc/config/honk\n/etc/config/adguardhome\n/etc/config/mwan3\n/etc/adguardhome/\n/etc/AdGuardHome.yaml\n/etc/adguardhome.yaml\n/etc/dae/config.dae\n/etc/honk/config.dae\n/etc/honk/data/\n/etc/config/iptv\n",
-       "233":"/etc/config/lucky\n/etc/config/lucky.daji/\n/etc/config/nikki\n/etc/nikki/profiles/\n/etc/nikki/subscriptions/\n/etc/nikki/mixin.yaml\n/etc/config/appfilter\n/etc/config/user_info\n/etc/config/samba4\n/etc/samba/smb.conf.template\n/etc/samba/smb.conf\n/etc/samba/smbpasswd\n/etc/samba/secrets.tdb\n/etc/samba/passdb.tdb\n/etc/samba/lmhosts\n"}[A.board]
+       "233":"/etc/config/lucky\n/etc/config/lucky.daji/\n/etc/config/nikki\n/etc/nikki/profiles/\n/etc/nikki/subscriptions/\n/etc/nikki/mixin.yaml\n/etc/config/appfilter\n/etc/config/user_info\n/etc/appfilter/feature.cfg\n/etc/config/samba4\n/etc/samba/smb.conf.template\n/etc/samba/smb.conf\n/etc/samba/smbpasswd\n/etc/samba/secrets.tdb\n/etc/samba/passdb.tdb\n/etc/samba/lmhosts\n"}[A.board]
 safe_write(OVER/"lib/upgrade/keep.d/98-jrccp-retention","# Data-only, no previous boot scripts or /var/run leases.\n"+keep_common+extra)
 # AGH upstream default migration can directly start even when service was disabled.
 if A.board=="040":

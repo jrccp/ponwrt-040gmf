@@ -38,9 +38,9 @@ jobs:
           set -euxo pipefail
           cd retention-p0
           python3 test-p0-retention.py | tee TEST-SHELL.txt
-          grep -F 'PASS TOTAL 42' TEST-SHELL.txt
+          grep -F 'PASS TOTAL 52' TEST-SHELL.txt
           python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
-          grep -F '21 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
+          grep -F '28 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
       - name: Real BusyBox archive applets (runner version, not target image)
         shell: bash
         run: |
@@ -54,7 +54,7 @@ jobs:
           for applet in tar gzip awk; do ln -s "$(command -v busybox)" "$RUNNER_TEMP/busybox-apps/$applet"; done
           cd retention-p0
           PATH="$RUNNER_TEMP/busybox-apps:$PATH" python3 test-archive-guard.py | tee TEST-ARCHIVE-BUSYBOX.txt
-          grep -F '21 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
+          grep -F '28 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
       - name: Save P0 preflight evidence only
         if: always()
         uses: actions/upload-artifact@v4
