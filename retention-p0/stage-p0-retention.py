@@ -52,7 +52,7 @@ if A.board=="040":
  helper=once(helper,"90-luci-app-daede-init|99-usbip-control-no-boot|991_custom_settings","90-luci-app-daede-init|991_custom_settings")
 if A.board=="233":
  helper=once(helper,"99_init_nikki|99_firewall_nikki|99_migrate_nikki|991_custom_settings","99_init_nikki|99_migrate_nikki|991_custom_settings")
-helper += exact(H/"archive-guard.sh","1c34f7d4a503a4514d83d2bfe2762c1cd5239fe0d5e8e0dfb0ded7cd29fb0f6a")
+helper += exact(H/"archive-guard.sh","76e125f38d3b67921d9b482974a1a18ad64ae53f896272da9724a2697d236190")
 safe_write(OVER/"usr/libexec/jrccp-retention.sh",helper,0o755)
 p="lib/preinit/80_mount_root";s=old[p]
 s=once(s,'\tmount_root start "$(compose_rootfs_mount_options)"\n\tboot_run_hook preinit_mount_root','''\tmount_root start "$(compose_rootfs_mount_options)"

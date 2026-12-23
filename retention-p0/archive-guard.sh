@@ -20,11 +20,11 @@ jrccp_validate_archive() (
     # Standard generated 10_disable_services is the sole exception and is parsed as data.
     # Duplicate *directories* are allowed by upstream tar construction; duplicate files are not.
     awk '
-      NR==FNR { ty[++n]=substr($0,1,1); if(ty[n]!="-" && ty[n]!="d") bad=1; next }
+      NR==FNR { ty[++n]=substr($0,1,1); if((ty[n]!="-" && ty[n]!="d") || index($0," -> ") || index($0," link to ")) bad=1; next }
       {
         k=FNR; p=$0; while(sub(/^\.\//,"",p)){}
         sub(/\/+$/,"",p);
-        if(p=="" || p=="." || p~/^\// || p~/(^|\/)\.\.?($|\/)/ || p~/[[:cntrl:]\\]/ || k>n) {bad=1;next}
+        if(p=="" || p=="." || p~/^\// || p~/(^|\/)\.\.?($|\/)/ || p~/[[:cntrl:]\\]/ || index(p,"?") || k>n) {bad=1;next}
         if (p~/^(bin|sbin|lib|www)(\/|$)|^usr\/(bin|sbin|lib|libexec)(\/|$)|^etc\/(init\.d|rc\.d|board\.d|hotplug\.d|rc\.button)(\/|$)/) bad=1;
         if(p~/^etc\/uci-defaults(\/|$)/ && !(p=="etc/uci-defaults"&&ty[k]=="d") && !(p=="etc/uci-defaults/10_disable_services"&&ty[k]=="-")) bad=1;
         if(p~/^etc\/jrccp-retention\/(boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|quarantine)(\/|$)/) bad=1;
