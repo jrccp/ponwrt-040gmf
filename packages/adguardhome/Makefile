@@ -3,7 +3,7 @@
 #
 # 为什么不用源里的 net/adguardhome（从源码编）：私有仓库的编译机只有 2 核 7 GB 内存，
 #   12-16 运行 #4 里它编译失败；官方程序是静态链接的 Go 程序，直接装更稳，也省编译时间
-# 程序：AdGuardHome 官方发布 v1.0.2 的 AdGuardHome_linux_arm64.tar.gz（sha256 和官方 checksums.txt 一致）
+# 程序：AdGuardHome 官方发布 v1.0.3 的 AdGuardHome_linux_arm64.tar.gz（sha256 和官方 checksums.txt 一致）
 # 服务脚本、UCI、首启脚本等（files/）：工作流从 ImmortalWrt packages 提交
 #   1b1c520da8b5249c6c902e42bf6685c21c5e4d55 的 net/adguardhome/files 原样拷进来
 # 安装内容和源里的包相同：/usr/bin/AdGuardHome、init、UCI、capabilities、sysctl、uci-defaults
@@ -13,13 +13,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adguardhome
-PKG_VERSION:=1.0.2
+PKG_VERSION:=1.0.3
 PKG_RELEASE:=1
 
 PKG_SOURCE:=AdGuardHome_linux_arm64-v$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)/
 PKG_SOURCE_URL_FILE:=AdGuardHome_linux_arm64.tar.gz
-PKG_HASH:=811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835
+PKG_HASH:=87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45
 PKG_BUILD_DIR:=$(BUILD_DIR)/AdGuardHome-bin-$(PKG_VERSION)
 
 PKG_LICENSE:=GPL-3.0-only

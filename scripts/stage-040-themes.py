@@ -24,7 +24,21 @@ for link in (root/'package/feeds').glob('*/luci-theme-argon'):
 edit(root/'feeds/luci/modules/luci-base/root/etc/config/luci',
      '/luci-static/bootstrap','/luci-static/argon')
 a=argon/'root/etc/uci-defaults/30_luci-theme-argon'
-edit(a,'\t\tset luci.main.mediaurlbase=/luci-static/argon\n','')
+# Register both themes on fresh boot AND package upgrade without changing user's selected theme.
+edit(root/'feeds/luci/modules/luci-base/root/etc/config/luci',
+     "config internal 'themes'\n",
+     "config internal 'themes'\n\toption Argon '/luci-static/argon'\n\toption Bootstrap '/luci-static/bootstrap'\n")
+edit(a,'''if [ "$PKG_UPGRADE" != 1 ]; then
+\tuci get luci.themes.Argon >/dev/null 2>&1 || \\
+\tuci batch <<-EOF
+\t\tset luci.themes.Argon=/luci-static/argon
+\t\tset luci.main.mediaurlbase=/luci-static/argon
+\t\tcommit luci
+\tEOF
+fi''','''if ! uci -q get luci.themes.Argon >/dev/null; then
+\tuci set luci.themes.Argon=/luci-static/argon || exit 1
+\tuci commit luci || exit 1
+fi''')
 v=vantage/'root/etc/uci-defaults/30_luci-theme-vantage'
 edit(v,'''if [ "$PKG_UPGRADE" != 1 ] && [ "$new" = 1 ]; then
 	uci -q set luci.main.mediaurlbase=/luci-static/vantage || undo

@@ -8,11 +8,11 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: 040GMF formal full · jrccp · USB/IP per-device & multidial candidate
+name: 040GMF r77 community candidate · jrccp · PON & LuCI feature gates
 
 on:
   push:
-    branches: [040gmf-multi-usb-20261223-v4]
+    branches: [040gmf-r77-20261224]
     paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**']
   workflow_dispatch:
     inputs:
@@ -154,18 +154,25 @@ jobs:
             echo "$name want=$want got=$got"
             [ "$want" = "$got" ] || { echo "软件源 $name 提交不对"; exit 1; }
           done < feeds.conf
+          grep -Fx 'PKG_RELEASE:=77' feeds/pon_drivers/airoha-xpon/Makefile
+          grep -Fx 'PKG_RELEASE:=15' feeds/pon_drivers/airoha-pon-frontends/Makefile
+          python3 ../scripts/stage-040-r77-pon.py .
+          python3 -m unittest discover -s feeds/pon_drivers/tests -v
+          python3 -m unittest discover -s feeds/pon_userspace/airoha-ponctl/tests -v
+          node --check feeds/pon_userspace/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
           grep -F 'xgpon_stock_bwmap=1' feeds/pon_drivers/airoha-xpon/Makefile
           grep -F 'module_param(xgpon_stock_bwmap' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c
           # -f only overrides a core package, not an installed competing feed.
           # Explicit local-package registration below guarantees maintained DAE.
           ./scripts/feeds install -a
-          test "$(git -C feeds/daede rev-parse HEAD)" = 0a2001379fcaca37e1570dd2b60930ca80d03a38
-          grep -Fx 'PKG_VERSION:=2026.12.10' feeds/daede/dae/Makefile
-          grep -Fx 'PKG_VERSION:=1.17.0' feeds/daede/luci-app-daede/Makefile
+          test "$(git -C feeds/daede rev-parse HEAD)" = 75fa363da809c3b6b74a02f8a2d1abca2d4758c3
+          grep -Fx 'PKG_VERSION:=2026.12.15' feeds/daede/dae/Makefile
+          grep -Fx 'PKG_VERSION:=1.18.0' feeds/daede/luci-app-daede/Makefile
 
       - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse、adguardhome 官方程序版）
         run: |
-          test "$(git hash-object packages/adguardhome/Makefile)" = 968de9d5b9101c7c19bfbd03944ba19bfccb1996
+          grep -Fx 'PKG_VERSION:=1.0.3' packages/adguardhome/Makefile
+          grep -Fx 'PKG_HASH:=87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45' packages/adguardhome/Makefile
           mkdir -p openwrt/package/wood
           cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse packages/adguardhome openwrt/package/wood/
           # AGH 用官方编好的程序（packages/adguardhome），不用源里从源码编的包；
@@ -206,8 +213,8 @@ jobs:
           test ! -e openwrt/package/wood/daed/Makefile
           cmp openwrt/feeds/daede/dae/Makefile openwrt/package/wood/dae/Makefile
           cmp openwrt/feeds/daede/luci-app-daede/Makefile openwrt/package/wood/luci-app-daede/Makefile
-          grep -Fx 'PKG_VERSION:=2026.12.10' openwrt/package/wood/dae/Makefile
-          grep -Fx 'PKG_VERSION:=1.17.0' openwrt/package/wood/luci-app-daede/Makefile
+          grep -Fx 'PKG_VERSION:=2026.12.15' openwrt/package/wood/dae/Makefile
+          grep -Fx 'PKG_VERSION:=1.18.0' openwrt/package/wood/luci-app-daede/Makefile
           grep -F 'config DAE_USE_KERNEL_BTF' openwrt/package/wood/dae/Makefile
           sh -n openwrt/package/wood/dae/files/dae.init
           sh -n openwrt/package/wood/honk/files/honk.init
@@ -220,6 +227,16 @@ jobs:
           git -C openwrt/package/wood/luci-theme-argon checkout --detach FETCH_HEAD
           test "$(git -C openwrt/package/wood/luci-theme-argon rev-parse HEAD)" = ffddd4c3c27c55031881c7e7906f649206c4ee04
           python3 scripts/stage-040-themes.py openwrt
+          git init "$RUNNER_TEMP/airoha-npu"
+          git -C "$RUNNER_TEMP/airoha-npu" remote add origin https://github.com/rchen14b/luci-app-airoha-npu.git
+          git -C "$RUNNER_TEMP/airoha-npu" fetch --depth 1 origin 561263eb624912cd427f3f4a09f3994a76f2ec6a
+          git -C "$RUNNER_TEMP/airoha-npu" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/airoha-npu" rev-parse HEAD)" = 561263eb624912cd427f3f4a09f3994a76f2ec6a
+          mkdir -p openwrt/package/wood/luci-app-airoha-npu
+          for f in Makefile LICENSE htdocs root po; do cp -a "$RUNNER_TEMP/airoha-npu/$f" openwrt/package/wood/luci-app-airoha-npu/; done
+          chmod 755 openwrt/package/wood/luci-app-airoha-npu/root/usr/libexec/rpcd/luci.airoha_npu
+          node --check openwrt/package/wood/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js
+          node packages/luci-app-jrccp-multidial/tests/test_view.js
           # No prior autobind script is permitted anywhere in the build.
           find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
           rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
@@ -245,7 +262,7 @@ jobs:
           old = chr(36) + '(3)'
           marker = 'if ! echo " ' + old + ' " | grep -q'
           assert s.count(marker) == 1, 'Unsupported rootfs init enable hook'
-          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy dae daed honk adguardhome usbipd usbip-control-gateway usbip-control-watchdog')))
+          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy miniupnpd dae daed honk adguardhome usbipd usbip-control-gateway usbip-control-watchdog')))
           ROOTFS_040
 
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
@@ -274,7 +291,7 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap'
+          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug'
           APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
           APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
@@ -316,7 +333,7 @@ jobs:
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r1')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r1')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
@@ -409,8 +426,8 @@ jobs:
         run: |
           set -euo pipefail
           cd openwrt
-          agh="dl/AdGuardHome_linux_arm64-v1.0.2.tar.gz"
-          printf '%s  %s\n' 811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835 "$agh" | sha256sum -c
+          agh="dl/AdGuardHome_linux_arm64-v1.0.3.tar.gz"
+          printf '%s  %s\n' 87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45 "$agh" | sha256sum -c
           install -d "$RUNNER_TEMP/agh-preflight"
           tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-preflight"
           test -x "$RUNNER_TEMP/agh-preflight/AdGuardHome"
@@ -748,8 +765,8 @@ jobs:
           for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
           for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
           # Verify the final embedded executable is exactly the pinned upstream payload.
-          agh="dl/AdGuardHome_linux_arm64-v1.0.2.tar.gz"
-          printf '%s  %s\n' 811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835 "$agh" | sha256sum -c
+          agh="dl/AdGuardHome_linux_arm64-v1.0.3.tar.gz"
+          printf '%s  %s\n' 87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45 "$agh" | sha256sum -c
           install -d "$RUNNER_TEMP/agh-final-reference"
           tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-final-reference"
           cmp "$RUNNER_TEMP/agh-final-reference/AdGuardHome" "$root/usr/bin/AdGuardHome"
@@ -830,6 +847,24 @@ jobs:
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
           for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
           for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
+          python3 ../scripts/audit-040-r77-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-R77-WEB.txt
+          module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
+          test "$(printf '%s\n' "$module" | grep -c .)" = 1
+          strings "$module" | grep -F 'PLOAM Alloc-ID diagnostic:'
+          strings "$module" | grep -F 'xgpon_stock_bwmap'
+          sha256sum "$module" >> ../FORMAL-R77-WEB.txt
+          for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
+            awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          done
+          for pkg in luci-app-ddns-go ddns-go kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
+            test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          mkdir -p "$RUNNER_TEMP/multi-final/tests" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial"
+          cp ../packages/luci-app-jrccp-multidial/tests/test_view.js "$RUNNER_TEMP/multi-final/tests/"
+          cp "$root/www/luci-static/resources/view/jrccp-multidial/index.js" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial/"
+          node "$RUNNER_TEMP/multi-final/tests/test_view.js" >> ../FORMAL-R77-WEB.txt
+          node ../packages/luci-app-usbip-control/tests/test-view.js "$root/www/luci-static/resources/view/usbip-control.js" >> ../FORMAL-R77-WEB.txt
           # Verify installed versions from the extracted FIT, not staging APKs.
           for spec in 'dnsmasq-full 2.93-r28' 'procd 2026.12.14~e9c33ebe-r1' 'iwinfo 2026.12.16~fddb8642-r1' 'libustream-openssl20201210 2026.12.16~56be6cb4-r1' 'ca-bundle 20261130-r1' 'hostapd-common 2026.12.03~96e58eab-r5' 'wpad-openssl 2026.12.03~96e58eab-r5' 'busybox 1.38.0-r8' 'dropbear 2026.95-r2' 'odhcpd-ipv6only 2026.12.06~2ff11d6b-r1' 'uclient-fetch 2026.12.14~33d346a8-r2'; do
             pkg="${spec%% *}"; ver="${spec#* }"
@@ -883,6 +918,7 @@ jobs:
             FORMAL-ADGUARDHOME.txt
             FORMAL-USBIP-V4.txt
             FORMAL-LUCI-THEMES.txt
+            FORMAL-R77-WEB.txt
             FORMAL-IMAGE-PACKAGES.txt
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
@@ -901,7 +937,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-R77-WEB.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -917,7 +953,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-full-and-offline-apk
+          name: 040gmf-r77-candidate-full-and-offline-apk
           path: release/
           if-no-files-found: error
           retention-days: 7
@@ -926,7 +962,7 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-full-firmware
+          name: 040gmf-r77-candidate-firmware
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -934,7 +970,7 @@ jobs:
       - name: 单独上传同批离线 APK
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-optional-apk
+          name: 040gmf-r77-candidate-optional-apk
           path: release/apk/
           if-no-files-found: error
           retention-days: 7

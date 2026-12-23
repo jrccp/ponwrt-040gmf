@@ -73,8 +73,8 @@ replace('package/wood/honk/files/honk.uci-defaults','\t/etc/init.d/honk enable',
         *) /etc/init.d/honk disable ;;
     esac''')
 # Assert exact dependency selection/version and no changes to protected PON/USB code.
-assert 'PKG_VERSION:=2026.12.10' in (root/(daede+'dae/Makefile')).read_text()
-assert 'PKG_VERSION:=1.17.0' in (root/(daede+'luci-app-daede/Makefile')).read_text()
+assert 'PKG_VERSION:=2026.12.15' in (root/(daede+'dae/Makefile')).read_text()
+assert 'PKG_VERSION:=1.18.0' in (root/(daede+'luci-app-daede/Makefile')).read_text()
 assert "option enabled '0'" in (root/(daede+'dae/files/dae.config')).read_text()
 for p in (root/(daede+'luci-app-daede/root/usr/share/luci/menu.d')).glob('*.json'): json.loads(p.read_text())
 print('PASS: pinned maintained DAE/LuCI ACL, explicit DAE UI, lifetime flock, mutual exclusion, disabled Honk')
