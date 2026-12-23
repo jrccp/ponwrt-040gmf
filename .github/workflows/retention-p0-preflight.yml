@@ -40,19 +40,21 @@ jobs:
           python3 test-p0-retention.py | tee TEST-SHELL.txt
           grep -F 'PASS TOTAL 42' TEST-SHELL.txt
           python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
-          grep -F '16 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
+          grep -F '17 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
       - name: Real BusyBox archive applets (runner version, not target image)
         shell: bash
         run: |
           set -euxo pipefail
-          sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get -o Acquire::Retries=2 install -y busybox
+          if ! command -v busybox >/dev/null; then
+            sudo apt-get -o Acquire::Retries=2 update
+            sudo apt-get -o Acquire::Retries=2 install -y busybox-static
+          fi
           busybox | head -n 2 > retention-p0/BUSYBOX-VERSION.txt || true
           mkdir -p "$RUNNER_TEMP/busybox-apps"
           for applet in tar gzip awk; do ln -s "$(command -v busybox)" "$RUNNER_TEMP/busybox-apps/$applet"; done
           cd retention-p0
           PATH="$RUNNER_TEMP/busybox-apps:$PATH" python3 test-archive-guard.py | tee TEST-ARCHIVE-BUSYBOX.txt
-          grep -F '16 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
+          grep -F '17 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
       - name: Save P0 preflight evidence only
         if: always()
         uses: actions/upload-artifact@v4

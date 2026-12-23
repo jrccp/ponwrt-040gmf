@@ -9,12 +9,13 @@ jrccp_validate_archive() (
     trap 'rm -rf -- "$d"' EXIT
     case "$format" in
       gzip) gzip -t "$archive" >/dev/null 2>&1 || return 1
-            tar -tzf "$archive" > "$d/names" 2>/dev/null || return 1
-            tar -tvzf "$archive" > "$d/types" 2>/dev/null || return 1 ;;
-      plain) tar -tf "$archive" > "$d/names" 2>/dev/null || return 1
-             tar -tvf "$archive" > "$d/types" 2>/dev/null || return 1 ;;
+            tar -tzf "$archive" > "$d/names" 2>"$d/names.err" || return 1
+            tar -tvzf "$archive" > "$d/types" 2>"$d/types.err" || return 1 ;;
+      plain) tar -tf "$archive" > "$d/names" 2>"$d/names.err" || return 1
+             tar -tvf "$archive" > "$d/types" 2>"$d/types.err" || return 1 ;;
       *) return 1;;
     esac
+    [ ! -s "$d/names.err" ] && [ ! -s "$d/types.err" ] || return 1
     # Reject unsafe legacy archives rather than restoring old boot/init executables.
     # Standard generated 10_disable_services is the sole exception and is parsed as data.
     # Duplicate *directories* are allowed by upstream tar construction; duplicate files are not.
@@ -35,7 +36,7 @@ jrccp_validate_archive() (
       }
       END {
         for(p in types) {
-            q=p; while(sub(/\/[^/]+$/,"",q)) if((q in types) && types[q]!="d") bad=1;
+            m=split(p,parts,"/"); q=parts[1]; for(i=2;i<=m;i++) { if((q in types) && types[q]!="d") bad=1; q=q "/" parts[i] }
         }
         exit !(n>0 && count==n && !bad && network)
       }' "$d/types" "$d/names"
