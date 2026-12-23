@@ -158,7 +158,9 @@ jobs:
           grep -Fx 'PKG_RELEASE:=77' feeds/pon_drivers/airoha-xpon/Makefile
           grep -Fx 'PKG_RELEASE:=15' feeds/pon_drivers/airoha-pon-frontends/Makefile
           python3 ../scripts/stage-040-r77-pon.py .
-          python3 -m unittest discover -s feeds/pon_drivers/tests -v
+          sudo apt-get install -y --no-install-recommends python3-pycparser
+          /usr/bin/python3 feeds/pon_drivers/tests/test_pon_fixes.py -v
+          /usr/bin/python3 feeds/pon_drivers/tests/test_pon_recovery.py --source feeds/pon_drivers -v
           python3 -m unittest discover -s feeds/pon_userspace/airoha-ponctl/tests -v
           node --check feeds/pon_userspace/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
           grep -F 'xgpon_stock_bwmap=1' feeds/pon_drivers/airoha-xpon/Makefile

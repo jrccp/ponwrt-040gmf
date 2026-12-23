@@ -36,4 +36,8 @@ theme=(r/'etc/config/luci').read_text()
 assert "option Argon '/luci-static/argon'" in theme and "option Bootstrap '/luci-static/bootstrap'" in theme
 a=(r/'etc/uci-defaults/30_luci-theme-argon').read_text()
 assert 'uci set luci.themes.Argon=/luci-static/argon' in a and 'set luci.main.mediaurlbase=' not in a
+fallback=r/'etc/uci-defaults/31_luci-theme-validity'
+assert fallback.is_file() and fallback.stat().st_mode&0o111
+assert '[ "$theme_valid" != 1 ]' in fallback.read_text()
+subprocess.run(['sh','-n',str(fallback)],check=True)
 print('PASS final rootfs PON r77, PON optical overview, USB/IP, multidial, NPU, both registered themes, pinned proxy versions; physical test pending')

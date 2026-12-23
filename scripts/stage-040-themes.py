@@ -47,6 +47,47 @@ fi''','''# Let the owner explicitly select the optional theme; preserve current 
 for p in (a,v):
     subprocess.run(['sh','-n',p],check=True)
     assert 'set luci.main.mediaurlbase=' not in p.read_text()
+# The user observed a saved Vantage selection with no Vantage assets in the
+# actual ROM. Restore ONLY an invalid selection; preserve every usable theme.
+fallback=argon/'root/etc/uci-defaults/31_luci-theme-validity'
+fallback.write_text('''#!/bin/sh
+selected="$(uci -q get luci.main.mediaurlbase)"
+theme_valid=0
+case "$selected" in
+    /luci-static/*) [ -d "/www$selected" ] && theme_valid=1 ;;
+esac
+if [ "$theme_valid" != 1 ]; then
+    [ -d /www/luci-static/argon ] || exit 1
+    uci set luci.main.mediaurlbase=/luci-static/argon || exit 1
+    uci commit luci || exit 1
+fi
+exit 0
+''')
+fallback.chmod(0o755)
+subprocess.run(['sh','-n',fallback],check=True)
+# Execute the real shell decision, replacing the root asset path with a fixture.
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    fixture=Path(tmp)
+    for theme in ('argon','bootstrap'):
+        (fixture/'www/luci-static'/theme).mkdir(parents=True)
+    test=fallback.read_text().replace('/www',str(fixture/'www'))
+    mock='''
+uci() {
+    case "$1 $2 $3" in
+        "-q get luci.main.mediaurlbase") printf '%s\\n' "$SELECTED" ;;
+        "set luci.main.mediaurlbase=/luci-static/argon ") echo SET_ARGON ;;
+        "commit luci ") echo COMMIT ;;
+        *) return 1 ;;
+    esac
+}
+'''
+    import os
+    for selected in ('/luci-static/argon','/luci-static/bootstrap','/luci-static/vantage',''):
+        proc=subprocess.run(['sh','-c',mock+test],env={**os.environ,'SELECTED':selected},text=True,capture_output=True,check=True)
+        expected='SET_ARGON\nCOMMIT\n' if selected in ('/luci-static/vantage','') else ''
+        assert proc.stdout==expected,(selected,proc.stdout,proc.stderr)
+print('PASS missing selection fallback; valid Argon and Bootstrap preserved')
 badge='<span class="jrccp-build-by">build by jrccp</span>'
 for name,base,anchor in (
     ('argon',argon,'<!-- Logo End -->'),
