@@ -123,6 +123,27 @@ with tempfile.TemporaryDirectory(prefix="retention-other-") as temp:
   q=sh(helper,r,f'jrccp_select_current_data "$r" "{board}"',"/etc/samba/smb.conf\n")
   ok(b+" Samba generated runtime link omission only admitted for 233",(q.returncode==0 and not q.stdout) if b=="233" else q.returncode!=0)
   if b=="040":
+   # Stock theme backup is preserved, not silently filtered, while unsupported
+   # theme files are refused for manual migration.
+   q=sh(helper,r,'jrccp_filter_backup_list',"/www/luci-static/argon/background/README.md\n/www/luci-static/argon/background/user image.png\n/etc/config/pon\n")
+   ok("040 valid theme data and PON preserved in future backup list",q.returncode==0 and len(q.stdout.splitlines())==3)
+   q=sh(helper,r,'jrccp_filter_backup_list',"/www/luci-static/argon/background/code.svg\n")
+   ok("040 unsupported theme item is blocked rather than silently discarded",q.returncode!=0)
+   q=sh(helper,r,'jrccp_filter_backup_list',"/etc/jrccp-retention/migration-status.v1\n/etc/config/pon\n")
+   ok("040 old migration proof is not copied into new backup",q.returncode==0 and q.stdout.strip()=="/etc/config/pon")
+   stub(r,"pon",False)
+   q=sh(helper,r,f'jrccp_capture_manifest "$r" "{board}"')
+   ok("040 explicit old PON init disabled state captured",q.returncode==0 and "pon=disabled\n" in q.stdout)
+   legacy=put(r,"etc/uci-defaults/10_disable_services","/etc/init.d/pon disable\nexit 0\n",0o755)
+   original=legacy.read_bytes()
+   q=sh(helper,r,'jrccp_escrow_legacy_intent "$r"')
+   copies=list((r/"etc/jrccp-retention/quarantine").glob("legacy-disable.*"))
+   ok("040 legacy intent escrow moves active hook only after exact copy",q.returncode==0 and not legacy.exists() and len(copies)==1 and copies[0].read_bytes()==original and copies[0].stat().st_mode&0o777==0o600)
+   ok("040 escrow records only pending full verification", (r/"etc/jrccp-retention/migration-status.v1").read_text().strip()=="pending-full-verification")
+   for hook in ("90-honk-autostart","30_luci-theme-argon","30_luci-theme-bootstrap","50-root-passwd","50-dropbear"):
+    q=sh(helper,r,f'JRCCP_BOOT_MODE=retained; jrccp_default_action "{hook}"')
+    ok("040 hold retained mutator "+hook,q.stdout.strip()=="skip")
+   ok("040 staged preinit blocks false success after tar extraction error","migration-status.v1 extraction-failed" in (base/"lib/preinit/80_mount_root").read_text() and "restore error, defaults held" in (base/"etc/init.d/boot").read_text())
    # Replay exact patched upstream migration with paths relocated and UCI stub.
    agh=stage/"package/wood/adguardhome/files/adguardhome.defaults"
    qroot=Path(temp)/"agh-collision"

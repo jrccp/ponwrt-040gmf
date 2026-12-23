@@ -1,7 +1,7 @@
 name: P0 retention preflight (no flashable artifacts)
 on:
   push:
-    branches: [p0-retention-preflight-20261223]
+    branches: [040-p0-theme-preflight-v6-20261223]
     paths: ['.github/workflows/retention-p0-preflight.yml', 'retention-p0/**']
   workflow_dispatch:
 permissions:
@@ -43,11 +43,19 @@ jobs:
           set -euxo pipefail
           cd retention-p0
           python3 test-p0-retention.py | tee TEST-SHELL.txt
-          grep -F 'PASS TOTAL 64' TEST-SHELL.txt
+          grep -F 'PASS TOTAL 76' TEST-SHELL.txt
           python3 test-off-init.py | tee TEST-OFF-PATH.txt
           grep -F 'PASS OFF-PATH TOTAL 5' TEST-OFF-PATH.txt
           python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
           grep -F '28 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
+      - name: 040 stock themes and critical PON data gate (GNU)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if ! command -v hexdump >/dev/null; then sudo apt-get update && sudo apt-get install -y bsdextrautils; fi
+          cd retention-p0
+          TEST_BACKEND=GNU python3 test-040-theme-archive.py | tee TEST-040-THEME-GNU.txt
+          grep -F 'TOTAL GNU 28' TEST-040-THEME-GNU.txt
       - name: Real BusyBox archive applets (runner version, not target image)
         shell: bash
         run: |
@@ -58,10 +66,12 @@ jobs:
           fi
           busybox | head -n 2 > retention-p0/BUSYBOX-VERSION.txt || true
           mkdir -p "$RUNNER_TEMP/busybox-apps"
-          for applet in tar gzip awk; do ln -s "$(command -v busybox)" "$RUNNER_TEMP/busybox-apps/$applet"; done
+          for applet in tar gzip awk hexdump grep tr tail wc sha256sum head; do ln -s "$(command -v busybox)" "$RUNNER_TEMP/busybox-apps/$applet"; done
           cd retention-p0
           PATH="$RUNNER_TEMP/busybox-apps:$PATH" python3 test-archive-guard.py | tee TEST-ARCHIVE-BUSYBOX.txt
           grep -F '28 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
+          PATH="$RUNNER_TEMP/busybox-apps:$PATH" TEST_BACKEND=BusyBox python3 test-040-theme-archive.py | tee TEST-040-THEME-BUSYBOX.txt
+          grep -F 'TOTAL BusyBox 28' TEST-040-THEME-BUSYBOX.txt
       - name: Save P0 preflight evidence only
         if: always()
         uses: actions/upload-artifact@v4
@@ -74,3 +84,5 @@ jobs:
             retention-p0/TEST-ARCHIVE-GNU.txt
             retention-p0/TEST-ARCHIVE-BUSYBOX.txt
             retention-p0/BUSYBOX-VERSION.txt
+            retention-p0/TEST-040-THEME-GNU.txt
+            retention-p0/TEST-040-THEME-BUSYBOX.txt

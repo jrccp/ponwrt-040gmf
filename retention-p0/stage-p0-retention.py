@@ -9,7 +9,7 @@ P=argparse.ArgumentParser();P.add_argument("tree",type=Path);P.add_argument("--b
 H=Path(__file__).resolve().parent;ROOT=A.tree.resolve();BASE=ROOT/"package/base-files/files";OVER=ROOT/"files"
 board={"040":"nokia,xg-040g-mf-ubi","233":"jdcloud,re-cs-02"}[A.board]
 services_common="network firewall dnsmasq odhcpd dropbear rpcd uhttpd cron sysntpd"
-services_extra={"040":"airoha-pond dae honk adguardhome mwan3 usbipd usbip-control-gateway usbip-control-watchdog appfilter omcproxy lucky ttyd p910nd cupsd",
+services_extra={"040":"pon airoha-pond airoha-pon-debug airoha-irq-affinity ponwrt-net-tune ubihealthd dae honk adguardhome mwan3 usbipd usbip-control-gateway usbip-control-watchdog appfilter omcproxy lucky ttyd p910nd cupsd",
                 "233":"lucky appfilter samba4 wsdd2 ttyd autoreboot vlmcsd nikki https-dns-proxy collectd luci_statistics usbmuxd xl2tpd p910nd cupsd"}[A.board]
 sensitive={"040":"dae honk adguardhome mwan3 usbipd usbip-control-gateway usbip-control-watchdog appfilter omcproxy lucky ttyd p910nd cupsd",
            "233":services_extra}[A.board]
@@ -57,8 +57,41 @@ helper=once(helper,'if(p~/^(etc','if(p~/^(tmp|run|proc|sys|dev|overlay|rom)(\\/|
 helper=once(helper,'*" $svc "*) printf \'%s %s %s\\n\' "$svc" "$state" pending-verified-restore-off ;;', 
                  '*" $svc "*) if jrccp_safe_off_link "$r" "$board" "$svc"; then printf \'%s %s %s\\n\' "$svc" "$state" restore-link-uci-off; else printf \'%s %s %s\\n\' "$svc" "$state" pending-verified-restore-off; fi ;;')
 helper=once(helper,'restore-link)', 'restore-link|restore-link-uci-off)')
+if A.board=="040":
+ # Stock keep.d explicitly preserves only static Argon branding/background. Keep
+ # accepted data names; unsupported files in those directories require local migration.
+ helper=once(helper,'if(p~/^(etc',r'''if(p~/^www\/luci-static\/argon\/(branding|background)\//) {
+          q=p; sub(/^.*\//,"",q);
+          if(p=="www/luci-static/argon/background/README.md" ||
+             p=="www/luci-static/argon/branding/current.json" ||
+             (p~/^www\/luci-static\/argon\/branding\/image-[0-9a-f]+\.(png|webmanifest)$/ && ((length(q)==74 && q~/\.png$/) || (length(q)==82 && q~/\.webmanifest$/))) ||
+             p~/^www\/luci-static\/argon\/background\/[A-Za-z0-9][A-Za-z0-9._ -]*\.(jpg|jpeg|png|gif|webp|mp4|webm)$/) {print $0;next}
+          bad=1;next
+        }
+        if(p~/^(etc''')
+ # Retained settings are never overwritten by these verified actual prior
+ # firstboot scripts. Put their untouched copies into private escrow for migration audit.
+ helper=once(helper,'90-luci-app-daede-init|991_custom_settings','90-luci-app-daede-init|90-honk-autostart|30_luci-theme-argon|30_luci-theme-bootstrap|50-root-passwd|50-dropbear|991_custom_settings')
+ helper=once(helper,r'boot-state\.v1|last-service-plan\.v1',r'boot-state\.v1|migration-status\.v1|last-service-plan\.v1')
+ helper += r'''
+# Preserve legacy service intent without executing or deleting its original bytes.
+jrccp_escrow_legacy_intent() {
+  local r="$1" from target d
+  from="$r/etc/uci-defaults/10_disable_services"
+  [ -e "$from" ] || return 0
+  [ -f "$from" ] && [ ! -L "$from" ] || return 1
+  umask 077
+  d="$r/etc/jrccp-retention/quarantine"
+  [ ! -L "$d" ] && mkdir -p "$d" || return 1
+  target="$(mktemp "$d/legacy-disable.XXXXXX")" || return 1
+  cp -p "$from" "$target" && cmp -s "$from" "$target" && chmod 0600 "$target" || return 1
+  # Remove the active default-hook pathname only after byte-identical escrow.
+  rm -f -- "$from" || return 1
+  jrccp_atomic "$r/etc/jrccp-retention/migration-status.v1" pending-full-verification
+}
+'''
 helper += exact(H/"safe-off-link.sh","f28e9e0531ba52a2feb1198e211bc11c6782ab4852324ed90a55243579c09db6")
-helper += exact(H/"archive-guard.sh","34281cd8e55a538ef74988e443a999084ff04406bb55d648350db63c61d9a957")
+helper += exact(H/"archive-guard.sh","a877e2ff282d5f1509aa95fbda9e5c19deaeebe7a2089e2709538c1553431171")
 safe_write(OVER/"usr/libexec/jrccp-retention.sh",helper,0o755)
 p="lib/preinit/80_mount_root";s=old[p]
 s=once(s,'\tmount_root start "$(compose_rootfs_mount_options)"\n\tboot_run_hook preinit_mount_root','''\tmount_root start "$(compose_rootfs_mount_options)"
@@ -72,6 +105,14 @@ s=once(s,'\t\tsync\n\t}\n}','''\t\tsync
 \tjrccp_preinit_note "" "$jrccp_class" || echo "jrccp retention: classification write failed; defaults blocked"
 }''')
 s=once(s,'\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {','\t# A malformed or untrusted archive is never extracted into the new root.\n\t# A rejected archive stays present locally for maintenance/recovery; no factory defaults run.\n\tif [ "$jrccp_class" = archive ]; then\n\t\tif { [ -e /sysupgrade.tgz ] && [ -e /tmp/sysupgrade.tar ]; } ||\n\t\t   { [ -e /sysupgrade.tgz ] && ! jrccp_validate_archive /sysupgrade.tgz gzip "$(cat /tmp/sysinfo/board_name)"; } ||\n\t\t   { [ -e /tmp/sysupgrade.tar ] && ! jrccp_validate_archive /tmp/sysupgrade.tar plain "$(cat /tmp/sysinfo/board_name)"; } ||\n\t\t   { [ ! -f /sysupgrade.tgz ] && [ ! -f /tmp/sysupgrade.tar ]; }; then\n\t\t\tjrccp_preinit_note "" archive || :\n\t\t\techo "jrccp retention: backup rejected, manual recovery required"\n\t\t\treturn 0\n\t\tfi\n\tfi\n\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {')
+if A.board=="040":
+ s=once(s,'echo "jrccp retention: backup rejected, manual recovery required"','jrccp_atomic /etc/jrccp-retention/migration-status.v1 archive-rejected || :\n\t\t\techo "jrccp retention: backup rejected, manual recovery required"')
+ s=once(s,'[ -f /sysupgrade.tgz ] && tar xzf /sysupgrade.tgz\n\t\t[ -f /tmp/sysupgrade.tar ] && tar xf /tmp/sysupgrade.tar','''if { [ -f /sysupgrade.tgz ] && ! tar xzf /sysupgrade.tgz; } || { [ -f /tmp/sysupgrade.tar ] && ! tar xf /tmp/sysupgrade.tar; }; then
+            jrccp_preinit_note "" archive || :
+            jrccp_atomic /etc/jrccp-retention/migration-status.v1 extraction-failed || :
+            echo "jrccp retention: extraction failed; preserve backup and recover locally"
+            return 0
+        fi''')
 safe_write(BASE/p,s)
 p="etc/init.d/boot";s=old[p]
 a=s.index("uci_apply_defaults() {");b=s.index("\nboot() {",a)
@@ -115,6 +156,11 @@ s=once(s,'\t# update wifi config before additional ieee80211 hotplug events','''
 \tjrccp_boot_prepare "" || JRCCP_BOOT_MODE=retained
 \t# update wifi config before additional ieee80211 hotplug events''')
 s=once(s,'\t[ -f /etc/board.json ] && /sbin/wifi config','\t[ "$JRCCP_BOOT_MODE" != retained ] && [ -f /etc/board.json ] && /sbin/wifi config')
+if A.board=="040":
+ s=once(s,'local failed=0 action file path','local failed=0 action file path\n\tcase "$(cat /etc/jrccp-retention/migration-status.v1 2>/dev/null)" in archive-rejected|extraction-failed) echo "jrccp retention: restore error, defaults held"; return 1;; esac')
+ s=once(s,'skip) rm -f -- "$path" || failed=1;;','skip) jrccp_quarantine_default "" "$file" || failed=1;;')
+ s=once(s,'[ ! -e ./10_disable_services ] || rm -f -- ./10_disable_services || failed=1','jrccp_escrow_legacy_intent "" || failed=1')
+ s=once(s,'jrccp_boot_finish "" || logger','if [ "$JRCCP_BOOT_MODE" = retained ]; then jrccp_atomic /etc/jrccp-retention/migration-status.v1 pending-full-verification || failed=1; fi\n\t\tjrccp_boot_finish "" || logger')
 safe_write(BASE/p,s)
 p="sbin/sysupgrade";s=old[p]
 s=once(s,'include /lib/upgrade\n','''include /lib/upgrade
