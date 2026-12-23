@@ -111,6 +111,7 @@ jobs:
           git fetch --depth 1 origin "$PONWRT_COMMIT"
           git checkout FETCH_HEAD
           git log -1 --format='ponwrt %H %ci %s'
+          python3 ../scripts/apply-security-source-lock.py . ../security-source.lock.json
           # 185 AN7583 xHCI returns EINVAL before registering a root hub.
           # The existing 916 patch adds the host-mode fallback only to the
           # outer PHY, but the SCU provider called next still rejects USB_HOST.
@@ -829,6 +830,11 @@ jobs:
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
           for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
           for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          # Verify installed versions from the extracted FIT, not staging APKs.
+          for spec in 'dnsmasq-full 2.93-r28' 'procd 2026.12.14~e9c33ebe-r1' 'iwinfo 2026.12.16~fddb8642-r1' 'libustream-openssl20201210 2026.12.16~56be6cb4-r1' 'ca-bundle 20261130-r1' 'hostapd-common 2026.12.03~96e58eab-r5' 'wpad-openssl 2026.12.03~96e58eab-r5' 'busybox 1.38.0-r8' 'dropbear 2026.95-r2' 'odhcpd-ipv6only 2026.12.06~2ff11d6b-r1' 'uclient-fetch 2026.12.14~33d346a8-r2'; do
+            pkg="${spec%% *}"; ver="${spec#* }"
+            awk -v pkg="$pkg" -v ver="$ver" '$1==pkg&&$2==ver{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt || { echo "Security package mismatch: $spec"; exit 1; }
+          done
           awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           grep -E '^luci-(theme-argon|theme-bootstrap|i18n-argon-config-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
           # Vantage is built and signed but intentionally stays a same-build optional APK.
