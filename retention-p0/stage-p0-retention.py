@@ -54,6 +54,10 @@ if A.board=="233":
  helper=once(helper,"99_init_nikki|99_firewall_nikki|99_migrate_nikki|991_custom_settings","99_init_nikki|99_migrate_nikki|991_custom_settings")
 helper=once(helper,'function normalized(p){sub(/^\\//,"",p);return p}','function normalized(p){while(sub(/^\\.\\//,"",p)){};sub(/^\\//,"",p);return p}')
 helper=once(helper,'if(p~/^(etc','if(p~/^(tmp|run|proc|sys|dev|overlay|rom)(\\/|$)|^var\\/(run|lock|tmp)(\\/|$)|^usr\\/share\\/(rpcd|ucode|luci)(\\/|$)/) next;\n        if(p~/^(etc')
+helper=once(helper,'*" $svc "*) printf \'%s %s %s\\n\' "$svc" "$state" pending-verified-restore-off ;;', 
+                 '*" $svc "*) if jrccp_safe_off_link "$r" "$board" "$svc"; then printf \'%s %s %s\\n\' "$svc" "$state" restore-link-uci-off; else printf \'%s %s %s\\n\' "$svc" "$state" pending-verified-restore-off; fi ;;')
+helper=once(helper,'restore-link)', 'restore-link|restore-link-uci-off)')
+helper += exact(H/"safe-off-link.sh","f28e9e0531ba52a2feb1198e211bc11c6782ab4852324ed90a55243579c09db6")
 helper += exact(H/"archive-guard.sh","34281cd8e55a538ef74988e443a999084ff04406bb55d648350db63c61d9a957")
 safe_write(OVER/"usr/libexec/jrccp-retention.sh",helper,0o755)
 p="lib/preinit/80_mount_root";s=old[p]

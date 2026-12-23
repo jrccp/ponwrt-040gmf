@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import tempfile,tarfile,io,subprocess
-sh=Path(__file__).resolve().parent/'archive-guard.sh'
+import tempfile,tarfile,io,subprocess,os
+sh=Path(os.environ.get('JRCCP_ARCHIVE_HELPER', str(Path(__file__).resolve().parent/'archive-guard.sh')))
 with tempfile.TemporaryDirectory() as t:
  r=Path(t)
  def make(name,entries,kind="w:gz"):

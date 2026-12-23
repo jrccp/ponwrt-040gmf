@@ -31,6 +31,11 @@ jobs:
             cmp "pinned-source/$f" "$RUNNER_TEMP/imm-source"
           done
           curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/immortalwrt/packages/1b1c520da8b5249c6c902e42bf6685c21c5e4d55/net/adguardhome/files/adguardhome.defaults' > pinned-source/adguardhome.defaults
+          curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/kenzok8/openwrt-daede/0a2001379fcaca37e1570dd2b60930ca80d03a38/dae/files/dae.init' > pinned-source/dae-init.sh
+          curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/jrccp/ponwrt-040gmf/cff9dd09aab2425181d608ec92aa574dfe6a31e1/packages/honk/files/honk.init' > pinned-source/honk-init.sh
+          curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/immortalwrt/packages/1b1c520da8b5249c6c902e42bf6685c21c5e4d55/net/adguardhome/files/adguardhome.init' > pinned-source/agh-init.sh
+          curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/kenzok8/small-package/4ebfc75efc9a26681aa0ebf5ed79dc96fe9e7c0b/nikki/files/nikki.init' > pinned-source/nikki-init.sh
+          curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/kenzok8/small-package/4ebfc75efc9a26681aa0ebf5ed79dc96fe9e7c0b/lucky/files/lucky.init' > pinned-source/lucky-init.sh
           sha256sum pinned-source/etc/init.d/boot pinned-source/lib/preinit/80_mount_root pinned-source/sbin/sysupgrade pinned-source/etc/sysupgrade.conf pinned-source/adguardhome.defaults
       - name: Isolate exact-source staging and shell P0 tests
         shell: bash
@@ -38,7 +43,9 @@ jobs:
           set -euxo pipefail
           cd retention-p0
           python3 test-p0-retention.py | tee TEST-SHELL.txt
-          grep -F 'PASS TOTAL 52' TEST-SHELL.txt
+          grep -F 'PASS TOTAL 64' TEST-SHELL.txt
+          python3 test-off-init.py | tee TEST-OFF-PATH.txt
+          grep -F 'PASS OFF-PATH TOTAL 5' TEST-OFF-PATH.txt
           python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
           grep -F '28 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
       - name: Real BusyBox archive applets (runner version, not target image)
@@ -63,6 +70,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             retention-p0/TEST-SHELL.txt
+            retention-p0/TEST-OFF-PATH.txt
             retention-p0/TEST-ARCHIVE-GNU.txt
             retention-p0/TEST-ARCHIVE-BUSYBOX.txt
             retention-p0/BUSYBOX-VERSION.txt

@@ -73,6 +73,42 @@ with tempfile.TemporaryDirectory(prefix="retention-other-") as temp:
   guarded="90-luci-app-daede-init" if b=="040" else "99_migrate_nikki"
   ok(b+" risky retained migration deferred",sh(helper,r,f'JRCCP_BOOT_MODE=retained; jrccp_default_action "{guarded}"').stdout.strip()=="skip")
   ok(b+" fresh migration allowed",sh(helper,r,f'JRCCP_BOOT_MODE=fresh; jrccp_default_action "{guarded}"').stdout.strip()=="run")
+  # Explicit old boot-link on + all relevant UCI switches demonstrably off.
+  binpath=r/"mockbin";binpath.mkdir()
+  mock=put(r,"mockbin/uci","#!/usr/bin/env python3\nimport json,os,sys\na=json.load(open(os.environ['MOCK_UCI_STATE']));k=sys.argv[-1]\nif k not in a:sys.exit(1)\nprint(a[k])\n",0o755)
+  ustate=r/"uci-state.json"
+  prior_path=os.environ["PATH"]
+  os.environ["PATH"]=str(binpath)+":"+prior_path;os.environ["MOCK_UCI_STATE"]=str(ustate)
+  try:
+   if b=="040":
+    values={"dae.config.enabled":"0","honk.config.enabled":"false","adguardhome.config.enabled":"no"}
+    primary="dae.config.enabled"
+   else:
+    values={"lucky.@lucky[0]":"lucky","lucky.@lucky[0].enabled":"0","lucky.@lucky[1]":"lucky","lucky.@lucky[1].enabled":"off","nikki.config.enabled":"0"}
+    primary="lucky.@lucky[1].enabled"
+   ustate.write_text(json.dumps(values))
+   q=sh(helper,r,f'jrccp_plan_service_intent "$r" "{board}"')
+   ok(b+" explicit old on-link and all UCI-off safely preserve link",q.returncode==0 and positive+" enabled restore-link-uci-off" in q.stdout)
+   # Reapply only in isolated fixture, never on a router.
+   (r/"etc/jrccp-retention/service-plan-applied.v1").unlink()
+   (r/"call.log").unlink()
+   q=sh(helper,r,f'jrccp_apply_negative_plan "$r" "{board}"')
+   log=(r/"call.log").read_text()
+   ok(b+" actual old UCI-off plan only enables link; no service start",q.returncode==0 and positive+" enable" in log and " start" not in log)
+   values[primary]="1";ustate.write_text(json.dumps(values))
+   q=sh(helper,r,f'jrccp_plan_service_intent "$r" "{board}"')
+   ok(b+" any ON switch remains protected pending",positive+" enabled pending-verified-restore-off" in q.stdout)
+   values.pop(primary);ustate.write_text(json.dumps(values))
+   q=sh(helper,r,f'jrccp_plan_service_intent "$r" "{board}"')
+   ok(b+" missing UCI switch is not inferred OFF",positive+" enabled pending-verified-restore-off" in q.stdout)
+   second="honk" if b=="040" else "nikki"
+   q=sh(helper,r,f'jrccp_safe_off_link "$r" "{board}" "{second}"')
+   ok(b+" second known init guard explicit OFF detected",q.returncode==0)
+   unsupported="usbipd" if b=="040" else "samba4"
+   q=sh(helper,r,f'jrccp_safe_off_link "$r" "{board}" "{unsupported}"')
+   ok(b+" protected sharing never qualifies from UCI-off link logic",q.returncode!=0)
+  finally:
+   os.environ["PATH"]=prior_path;os.environ.pop("MOCK_UCI_STATE",None)
   q=sh(helper,r,'jrccp_filter_backup_list',"/tmp/usbip-state\n./tmp/usbip-state\n./var/run/usbip-control-v4/owned\n/etc/config/network\n/usr/share/rpcd/old.uc\n")
   ok(b+" filter excludes runtime leases and stale rpcd code",q.returncode==0 and q.stdout.strip()=="/etc/config/network")
   q=sh(helper,r,f'jrccp_select_current_data "$r" "{board}"',"/etc/config/network\n")
