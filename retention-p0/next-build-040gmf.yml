@@ -1,0 +1,964 @@
+# by wood 自用：PonWrt（XG-040G-MF，光口可用）+ daed / honk 二选一（内核 BTF）+ AdGuard Home + IPTV
+# 所有上游都锁定到具体提交；产物只放 Actions artifact，不发公开 Release；仓库里没有任何账号、密码、节点
+# 推到 GitHub 前把本文件放到 .github/workflows/build-040gmf.yml
+# 私有仓库的 GitHub 编译机只有 2 核，一个任务最多 6 小时编不完 → 分三段：
+#   第 1 段：准备 + 编译（最多 280 分钟）→ 把整个 openwrt 目录存进缓存
+#   第 2 段：取出缓存接着编（最多 300 分钟）→ 再存一次（第 1 段已编完就跳过）
+#   第 3 段：取出缓存编完 → 瘦身、自检、打包上传
+# 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
+# 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
+# 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
+name: 040GMF P0 retention offline candidate · jrccp
+
+on:
+  push:
+    branches: [040gmf-retention-p0-v7-20261223]
+    paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**', 'retention-p0/**']
+  workflow_dispatch:
+    inputs:
+      geosite_tag:
+        description: 'Loyalsoldier/v2ray-rules-dat 的发布标签（填 latest 用最新）'
+        type: string
+        default: '202612142204'
+      geoip_tag:
+        description: 'Loyalsoldier/geoip 的发布标签（填 latest 用最新）'
+        type: string
+        default: '202612111518'
+
+concurrency:
+  group: 040gmf-multi-usb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PONWRT_REPO: https://github.com/pbs05/ponwrt.git
+  PONWRT_COMMIT: 22ef18f93797d21144bf9d47aac69e314372ee30   # 2026-12-19 PonWrt master
+  STOCK2UBI_URL: https://github.com/pbs05/an758x-stock2ubi/releases/download/v0.1.14/an758x-stock2ubi
+  STOCK2UBI_SHA256: a4e08ab8df5c0f12e314b885ab2280b19cd702fe0d371e8fe5fb20b466334f41
+  UBOOT_BASE: https://github.com/pbs05/uboot-an758x/releases/download/v2026.07-4
+  UBOOT_PRELOADER_SHA256: aa26a6cde89d6f091514d0f4732a02d8549219b43de4150d7cf77cebe97f26e2
+  UBOOT_FIP_SHA256: f9516ac66d899ddffcf0392a614e60274f407aa4cb8aec5dc7b2ae8be9cfc5c4
+
+jobs:
+  stage1:
+    name: 第 1 段：准备 + 编译
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.make.outputs.done }}
+      tree_key: 040gmf-tree-${{ github.run_id }}-s1
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          free -h
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 PonWrt release.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: Preflight USB/IP actual protocol + namespace + per-device UI before compiling
+        run: |
+          set -euo pipefail
+          cd packages/luci-app-usbip-control
+          for f in root/usr/libexec/usbip-control/*.sh root/usr/libexec/rpcd/usbip-control root/etc/init.d/*; do sh -n "$f"; done
+          node --check htdocs/luci-static/resources/view/usbip-control.js
+          node tests/test-view.js htdocs/luci-static/resources/view/usbip-control.js
+          sh tests/trusted-interface.sh
+          sh tests/routed-scope.sh
+          sh tests/test-policy.sh
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-production"
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror -DUSBIP_TEST src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-test"
+          if strings "$RUNNER_TEMP/gateway-production" | grep -- '--namespace-test'; then exit 1; fi
+          python3 tests/test_gateway_fixture.py "$RUNNER_TEMP/gateway-test"
+          chmod 755 tests/fake-native.py
+          sudo python3 tests/test-native-isolation.py "$RUNNER_TEMP/gateway-test" tests/fake-native.py
+          sudo apt-get install -y nftables
+          sudo bash tests/test-nft-netns.sh
+
+      - name: 拉取 PonWrt（锁定提交）
+        run: |
+          git init openwrt
+          cd openwrt
+          git remote add origin "$PONWRT_REPO"
+          git fetch --depth 1 origin "$PONWRT_COMMIT"
+          git checkout FETCH_HEAD
+          git log -1 --format='ponwrt %H %ci %s'
+          # 185 AN7583 xHCI returns EINVAL before registering a root hub.
+          # The existing 916 patch adds the host-mode fallback only to the
+          # outer PHY, but the SCU provider called next still rejects USB_HOST.
+          # Restore the missing SCU acceptance from the described upstream fix.
+          python3 - <<'USB_SCU_MODE_FIX'
+          from pathlib import Path
+          p = Path('target/linux/airoha/patches-6.18/257-02-v7.5-clk-en7523-Add-support-for-selecting-the-Serdes-port.patch')
+          s = p.read_text()
+          for first in ('PHY_MODE_ETHERNET', 'PHY_MODE_PCIE'):
+              old = '+\t\tif (mode != ' + first + ' && mode != PHY_MODE_USB_DEVICE &&\n+\t\t    mode != PHY_MODE_USB_DEVICE_SS)'
+              new = '+\t\tif (mode != ' + first + ' && mode != PHY_MODE_USB_HOST &&\n+\t\t    mode != PHY_MODE_USB_DEVICE && mode != PHY_MODE_USB_OTG && mode != PHY_MODE_USB_DEVICE_SS)'
+              assert s.count(old) == 1, 'Unexpected pinned SCU source: ' + first
+              s = s.replace(old, new)
+          p.write_text(s)
+          f = Path('target/linux/airoha/patches-6.18/916-phy-airoha-fix-AN7583-USB-SerDes-mode-setup.patch').read_text()
+          assert '+\tcase PHY_MODE_USB_HOST:' in f
+          assert 'phy_set_mode_ext(instance->serdes_phy, PHY_MODE_USB_DEVICE_SS, 0)' in f
+          USB_SCU_MODE_FIX
+          git diff --check
+          git diff -- target/linux/airoha/patches-6.18/257-02-v7.5-clk-en7523-Add-support-for-selecting-the-Serdes-port.patch
+
+      - name: 恢复下载缓存（只取不存：存的话会把同一次运行的编译进度挤出缓存）
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            040gmf-dl-
+
+      - name: 软件源（全部锁定提交）
+        run: |
+          cp feeds.conf openwrt/feeds.conf
+          cd openwrt
+          ./scripts/feeds update -a
+          # 核对每个源确实停在 feeds.conf 写的提交
+          while read -r type name url; do
+            [ "$type" = "src-git" ] || continue
+            want="${url##*^}"
+            got="$(git -C "feeds/$name" rev-parse HEAD)"
+            echo "$name want=$want got=$got"
+            [ "$want" = "$got" ] || { echo "软件源 $name 提交不对"; exit 1; }
+          done < feeds.conf
+          grep -F 'xgpon_stock_bwmap=1' feeds/pon_drivers/airoha-xpon/Makefile
+          grep -F 'module_param(xgpon_stock_bwmap' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c
+          # -f only overrides a core package, not an installed competing feed.
+          # Explicit local-package registration below guarantees maintained DAE.
+          ./scripts/feeds install -a
+          test "$(git -C feeds/daede rev-parse HEAD)" = 0a2001379fcaca37e1570dd2b60930ca80d03a38
+          grep -Fx 'PKG_VERSION:=2026.12.10' feeds/daede/dae/Makefile
+          grep -Fx 'PKG_VERSION:=1.17.0' feeds/daede/luci-app-daede/Makefile
+
+      - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse、adguardhome 官方程序版）
+        run: |
+          test "$(git hash-object packages/adguardhome/Makefile)" = 968de9d5b9101c7c19bfbd03944ba19bfccb1996
+          mkdir -p openwrt/package/wood
+          cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse packages/adguardhome openwrt/package/wood/
+          # AGH 用官方编好的程序（packages/adguardhome），不用源里从源码编的包；
+          # 服务脚本、UCI 等照用源里（packages 提交 1b1c520）的 files/
+          cd openwrt
+          ./scripts/feeds uninstall adguardhome
+          # Preserve a single pinned AGH recipe even if feeds uninstall reports
+          # an already-unindexed package while the generated symlink remains.
+          for link in package/feeds/*/adguardhome; do
+            if [ -e "$link" ] || [ -L "$link" ]; then
+              test -L "$link"
+              rm -- "$link"
+            fi
+          done
+          cp -a feeds/packages/net/adguardhome/files package/wood/adguardhome/
+          cd ..
+          # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
+          chmod 755 openwrt/package/wood/honk/files/honk.init \
+                    openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
+          cp -a packages/luci-app-usbip-control openwrt/package/wood/
+          chmod 755 openwrt/package/wood/luci-app-usbip-control/root/usr/libexec/rpcd/usbip-control \
+                    openwrt/package/wood/luci-app-usbip-control/root/usr/libexec/usbip-control/watchdog.sh \
+                    openwrt/package/wood/luci-app-usbip-control/root/etc/init.d/*
+          python3 scripts/prepare-040-proxy.py openwrt
+          # The daed directory is only the UI installer template, not a package.
+          install -d openwrt/package/wood/daed/files
+          cp -a openwrt/feeds/daede/dae openwrt/feeds/daede/luci-app-daede openwrt/package/wood/
+          cp -a openwrt/feeds/daede/daed/files/daed.config openwrt/package/wood/daed/files/
+          for name in dae luci-app-daede; do
+            for link in openwrt/package/feeds/*/"$name"; do
+              if [ -e "$link" ] || [ -L "$link" ]; then
+                test -L "$link"
+                printf 'Remove competing generated link: %s -> %s\n' "$link" "$(readlink "$link")"
+                rm -- "$link"
+              fi
+            done
+          done
+          test ! -e openwrt/package/wood/daed/Makefile
+          cmp openwrt/feeds/daede/dae/Makefile openwrt/package/wood/dae/Makefile
+          cmp openwrt/feeds/daede/luci-app-daede/Makefile openwrt/package/wood/luci-app-daede/Makefile
+          grep -Fx 'PKG_VERSION:=2026.12.10' openwrt/package/wood/dae/Makefile
+          grep -Fx 'PKG_VERSION:=1.17.0' openwrt/package/wood/luci-app-daede/Makefile
+          grep -F 'config DAE_USE_KERNEL_BTF' openwrt/package/wood/dae/Makefile
+          sh -n openwrt/package/wood/dae/files/dae.init
+          sh -n openwrt/package/wood/honk/files/honk.init
+          sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
+          python3 scripts/stage-040-multi.py openwrt packages/luci-app-jrccp-multidial
+          python3 scripts/test-040-mwan3-gate.py openwrt
+          git init openwrt/package/wood/luci-theme-argon
+          git -C openwrt/package/wood/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
+          git -C openwrt/package/wood/luci-theme-argon fetch --depth 1 origin ffddd4c3c27c55031881c7e7906f649206c4ee04
+          git -C openwrt/package/wood/luci-theme-argon checkout --detach FETCH_HEAD
+          test "$(git -C openwrt/package/wood/luci-theme-argon rev-parse HEAD)" = ffddd4c3c27c55031881c7e7906f649206c4ee04
+          python3 scripts/stage-040-themes.py openwrt
+          # No prior autobind script is permitted anywhere in the build.
+          find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
+          rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
+          ls -lR openwrt/package/wood | head -60
+
+      - name: 锁定 OAF 源码并关闭新增服务自启
+        run: |
+          set -euo pipefail
+          cd openwrt
+          git init package/OpenAppFilter
+          git -C package/OpenAppFilter remote add origin https://github.com/destan19/OpenAppFilter.git
+          git -C package/OpenAppFilter fetch --depth 1 origin 282ea051b10a4c0ffc67037d631793b655c50b9d
+          git -C package/OpenAppFilter checkout --detach FETCH_HEAD
+          test "$(git -C package/OpenAppFilter rev-parse HEAD)" = "282ea051b10a4c0ffc67037d631793b655c50b9d"
+          test -f package/OpenAppFilter/oaf/Makefile
+          test -f package/OpenAppFilter/open-app-filter/Makefile
+          test -f package/OpenAppFilter/luci-app-oaf/Makefile
+          sed -i '/^PKG_AUTOLOAD[[:space:]]*[:?+]*=/d' package/OpenAppFilter/oaf/Makefile
+          python3 - <<'ROOTFS_040'
+          from pathlib import Path
+          p = Path('include/rootfs.mk')
+          s = p.read_text()
+          old = chr(36) + '(3)'
+          marker = 'if ! echo " ' + old + ' " | grep -q'
+          assert s.count(marker) == 1, 'Unsupported rootfs init enable hook'
+          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy dae daed honk adguardhome usbipd usbip-control-gateway usbip-control-watchdog')))
+          ROOTFS_040
+
+      - name: Stage exact 040 PON init read-path corrections and release versions
+        run: |
+          set -Eeuo pipefail
+          python3 retention-p0/stage-040-pon-readpath.py openwrt | tee openwrt/P0-PON-READPATH-STAGING.txt
+          grep -F 'PASS fixed source and release bump airoha-ponctl 2' openwrt/P0-PON-READPATH-STAGING.txt
+          grep -F 'PASS fixed source and release bump airoha-pon-daemons 6' openwrt/P0-PON-READPATH-STAGING.txt
+
+      - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
+        run: |
+          cd openwrt
+          ./scripts/kconfig.pl + configs/an7583.config configs/release.config > .config
+          cat ../configs/040gmf-dae.config >> .config
+          # Release config includes multiple unrelated AN7583 boards. Select exactly
+          # the existing Nokia XG-040G-MF UBI layout, never stock/other manufacturers.
+          python3 - <<'SINGLE_040_PROFILE'
+          from pathlib import Path
+          import re
+          p=Path('.config')
+          board='nokia_xg-040g-mf-ubi'
+          prefix='CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_'
+          mk=Path('target/linux/airoha/image/an7583.mk').read_text()
+          boards=re.findall(r'(?m)^TARGET_DEVICES\s*\+=\s*([\w.-]+)\s*$',mk)
+          assert boards and len(boards)==len(set(boards)) and board in boards, boards
+          lines=p.read_text().splitlines()
+          # Remove all prior profile decisions, including duplicate upstream definitions,
+          # but keep device package strings and all kernel/package configuration.
+          lines=[line for line in lines if not re.match(r'^(?:# )?'+re.escape(prefix),line)]
+          for name in boards:
+              key=prefix+name
+              lines.append(key+'=y' if name==board else '# '+key+' is not set')
+          p.write_text('\n'.join(lines)+'\n')
+          print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
+          SINGLE_040_PROFILE
+          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap'
+          APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater'
+          for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
+            sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
+          done
+          for pkg in $APP_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
+          for pkg in $APP_OPTIONAL; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
+          for pkg in $APP_EXCLUDED; do printf '# CONFIG_PACKAGE_%s is not set\n' "$pkg" >> .config; done
+          for key in BUSYBOX_CONFIG_STAT BUSYBOX_CONFIG_FEATURE_STAT_FORMAT BUSYBOX_CONFIG_FEATURE_STAT_FILESYSTEM PACKAGE_luci-app-daede_daed PACKAGE_luci-app-daede_dae DAE_USE_KERNEL_BTF DAE_USE_VMLINUX_BTF DAED_USE_KERNEL_BTF DAED_USE_VMLINUX_BTF BPF_TOOLCHAIN_HOST_PATH LUCI_LANG_zh_Hans KERNEL_NAMESPACES KERNEL_NET_NS KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_DEBUG_INFO_REDUCED KERNEL_XDP_SOCKETS KERNEL_BPF_EVENTS KERNEL_KPROBES KERNEL_CGROUP_BPF; do
+            sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
+          done
+          printf 'CONFIG_BUSYBOX_CONFIG_STAT=y\nCONFIG_BUSYBOX_CONFIG_FEATURE_STAT_FORMAT=y\n# CONFIG_BUSYBOX_CONFIG_FEATURE_STAT_FILESYSTEM is not set\nCONFIG_LUCI_LANG_zh_Hans=y\nCONFIG_KERNEL_NAMESPACES=y\nCONFIG_KERNEL_NET_NS=y\nCONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\nCONFIG_KERNEL_DEBUG_INFO=y\nCONFIG_KERNEL_DEBUG_INFO_BTF=y\n# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_KERNEL_XDP_SOCKETS=y\nCONFIG_KERNEL_BPF_EVENTS=y\nCONFIG_KERNEL_KPROBES=y\nCONFIG_KERNEL_CGROUP_BPF=y\n' >> .config
+          # USB Wi-Fi common STA adapters embedded; less common Wi-Fi 6/7 and
+          # Travelmate offered as same-build offline packages. No default SSID.
+          USB_WIFI_CORE='wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware'
+          USB_WIFI_EXTRA='kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate'
+          for pkg in $USB_WIFI_CORE $USB_WIFI_EXTRA; do
+            sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
+          done
+          for pkg in $USB_WIFI_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
+          for pkg in $USB_WIFI_EXTRA; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
+          make defconfig
+          # Exact gates with complete diagnostics (do not stop at the first missing package).
+          bad=0
+          for pkg in $USB_WIFI_CORE $APP_CORE; do
+            if ! grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config; then echo "MISSING CORE: $pkg"; bad=1; fi
+          done
+          for pkg in $USB_WIFI_EXTRA $APP_OPTIONAL; do
+            if ! grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config; then echo "MISSING OPTIONAL: $pkg"; bad=1; fi
+          done
+          for pkg in $APP_EXCLUDED; do
+            if grep -Eq "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then echo "FORBIDDEN: $pkg"; bad=1; fi
+          done
+          cp .config ../FORMAL-DEFCONFIG.txt
+          cp tmp/.packageinfo ../FORMAL-PACKAGEINFO.txt
+          test "$bad" = 0
+          # Strict registry gate before checking backend selection.
+          python3 - <<'SOURCE_REGISTRY_040'
+          from pathlib import Path
+          import re
+          s=Path('tmp/.packageinfo').read_text()
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.10-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.17.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r2'),('adguardhome','package/wood/adguardhome/Makefile','1.0.2-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r1')]:
+              assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
+              marker='Source-Makefile: '+path+'\n'
+              assert s.count(marker)==1,(name,path,'wrong recipe source')
+              block=s.split(marker,1)[1].split('\nSource-Makefile:',1)[0]
+              assert 'Package: '+name+'\n' in block and 'Version: '+version+'\n' in block,(name,path,version,block[:500])
+              print('Registered',name,version,path)
+          SOURCE_REGISTRY_040
+          grep -E '^(# )?CONFIG_(DAE_USE_|KERNEL_DEBUG_INFO|PACKAGE_luci-app-daede_|PACKAGE_dae)' .config
+          grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
+          grep -Fx 'CONFIG_PACKAGE_luci-app-daede_dae=y' .config
+          grep -Fx 'CONFIG_DAE_USE_KERNEL_BTF=y' .config
+          grep -Fx 'CONFIG_KERNEL_NET_NS=y' .config
+          grep -Fx 'CONFIG_LUCI_LANG_zh_Hans=y' .config
+          grep -Fx 'CONFIG_BUSYBOX_CUSTOM=y' .config
+          grep -Fx 'CONFIG_BUSYBOX_CONFIG_STAT=y' .config
+          grep -Fx 'CONFIG_BUSYBOX_CONFIG_FEATURE_STAT_FORMAT=y' .config
+          grep -Fx '# CONFIG_PACKAGE_coreutils-stat is not set' .config
+          if grep -Eq '^CONFIG_(DAE_USE_VMLINUX_BTF|PACKAGE_luci-app-daede_daed|PACKAGE_daed)=[ym]$' .config; then exit 1; fi
+          printf '%s\n' $APP_CORE > ../FORMAL-CORE-PACKAGES.txt
+          printf '%s\n' $APP_OPTIONAL > ../FORMAL-OPTIONAL-PACKAGES.txt
+          printf '%s\n' $APP_EXCLUDED > ../FORMAL-EXCLUDED-PACKAGES.txt
+          for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
+            grep -Fx "CONFIG_PACKAGE_${pkg}=y" .config
+          done
+          grep -Fx 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi=y' .config
+          grep -Fx '# CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf is not set' .config
+          grep -Fx 'CONFIG_TARGET_MULTI_PROFILE=y' .config
+          grep -Fx 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          grep -Fx 'CONFIG_SIGN_EACH_PACKAGE=y' .config
+          mapfile -t selected_profiles < <(grep -E '^CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_[^=]+=y$' .config)
+          printf 'Selected board(s): %s\n' "${selected_profiles[@]}"
+          test "${#selected_profiles[@]}" -eq 1
+          test "${selected_profiles[0]}" = 'CONFIG_TARGET_DEVICE_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi=y'
+          grep -Fx 'CONFIG_PACKAGE_kmod-airoha-xpon=y' .config
+          grep -Fx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config
+          grep -E '^(# )?CONFIG_(TARGET_DEVICE_airoha|KERNEL_DEBUG_INFO|KERNEL_BPF_EVENTS|KERNEL_KPROBES|KERNEL_XDP_SOCKETS|USE_LLVM_HOST|PACKAGE_daed|PACKAGE_luci-app-daede|PACKAGE_honk|PACKAGE_luci-app-honk|PACKAGE_adguardhome|PACKAGE_luci-app-iptv)[_=a-zA-Z0-9-]*( |=)' .config
+
+      - name: Preserve failed config solver diagnostics (no image)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-config-failure
+          if-no-files-found: ignore
+          path: |
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
+            openwrt/logs/package/wood/luci-app-jrccp-multidial/
+
+      - name: rootfs 覆盖文件（首启脚本 + Loyalsoldier geo 数据）
+        run: |
+          mkdir -p openwrt/files
+          cp -a files/. openwrt/files/
+          chmod +x openwrt/files/etc/uci-defaults/99-wood-040gmf openwrt/files/usr/sbin/dae-switch
+          if find openwrt/files -name '90-usbip-autobind' -print -quit | grep -q .; then exit 1; fi
+          printf '#!/bin/sh\n/etc/init.d/usbipd disable\nexit 0\n' > openwrt/files/etc/uci-defaults/99-usbip-control-no-boot
+          chmod 0755 openwrt/files/etc/uci-defaults/99-usbip-control-no-boot
+          mkdir -p openwrt/offline-geo
+          cd openwrt/offline-geo
+          GS="${{ inputs.geosite_tag || '202612142204' }}"
+          GI="${{ inputs.geoip_tag || '202612111518' }}"
+          url() { if [ "$2" = latest ]; then echo "https://github.com/Loyalsoldier/$1/releases/latest/download/$3"; else echo "https://github.com/Loyalsoldier/$1/releases/download/$2/$3"; fi; }
+          curl -fsSL --retry 3 -o geosite.dat        "$(url v2ray-rules-dat "$GS" geosite.dat)"
+          curl -fsSL --retry 3 -o geosite.dat.sha256 "$(url v2ray-rules-dat "$GS" geosite.dat.sha256sum)"
+          curl -fsSL --retry 3 -o geoip.dat          "$(url geoip "$GI" geoip-only-cn-private.dat)"
+          curl -fsSL --retry 3 -o geoip.dat.sha256   "$(url geoip "$GI" geoip-only-cn-private.dat.sha256sum)"
+          GS_SUM=$(sha256sum geosite.dat | cut -d' ' -f1)
+          GI_SUM=$(sha256sum geoip.dat | cut -d' ' -f1)
+          [ "$GS_SUM" = "$(cut -d' ' -f1 geosite.dat.sha256)" ] || { echo "geosite 和发布页的 sha256 不一致"; exit 1; }
+          [ "$GI_SUM" = "$(cut -d' ' -f1 geoip.dat.sha256)" ]   || { echo "geoip 和发布页的 sha256 不一致"; exit 1; }
+          # 默认标签再对一次文档里记下的值
+          [ "$GS" != 202612142204 ] || [ "$GS_SUM" = 338ee3a952623c7e8d62e59ee1076bb43f645a124fac749a8e0e66d8687ba196 ] || { echo "geosite 和文档记录不一致"; exit 1; }
+          [ "$GI" != 202612111518 ] || [ "$GI_SUM" = e0c0f181e5ecea6e9d8cdf35ed555d30ee0da1d80502e5ee69c89c814d5b9da5 ] || { echo "geoip 和文档记录不一致"; exit 1; }
+          rm -f ./*.sha256
+          ls -l
+          sha256sum ./*.dat | tee "$GITHUB_WORKSPACE/geodata-sha256.txt"
+          echo "geosite_tag=$GS geoip_tag=$GI" >> "$GITHUB_WORKSPACE/geodata-sha256.txt"
+
+      - name: Stage board-bound P0 retained-settings candidate
+        run: |
+          set -Eeuo pipefail
+          python3 retention-p0/stage-p0-retention.py openwrt --board 040 | tee openwrt/P0-STAGING.txt
+          grep -F 'CANDIDATE staged' openwrt/P0-STAGING.txt
+          # This remains an offline candidate: protected-service positive activation and hardware P0 are pending.
+
+      - name: 下载源码包
+        run: |
+          cd openwrt
+          mkdir -p dl
+          # 上游删了旧源码包时的后路：把以前产物里 source-backup/ 的文件放进仓库 dl-backup/ 目录
+          if [ -d ../dl-backup ]; then cp -n ../dl-backup/* dl/ 2>/dev/null || true; ls -l dl | head; fi
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
+          make download -j8 || make download -j1 V=s
+          # 只删 dl 顶层下载失败留下的小文件。不能递归删：会删掉 dl/go-mod-cache 里不到 1 KB 的 .go 文件，
+          # 12-16 运行 #4（AGH）、#6（daed）就是这样编译失败的
+          find dl -maxdepth 1 -type f -size -1024c -delete
+
+      - name: Verify pinned AdGuard Home release and recipe extraction before full compile
+        run: |
+          set -euo pipefail
+          cd openwrt
+          agh="dl/AdGuardHome_linux_arm64-v1.0.2.tar.gz"
+          printf '%s  %s\n' 811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835 "$agh" | sha256sum -c
+          install -d "$RUNNER_TEMP/agh-preflight"
+          tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-preflight"
+          test -x "$RUNNER_TEMP/agh-preflight/AdGuardHome"
+          test -s "$RUNNER_TEMP/agh-preflight/LICENSE.txt"
+          LC_ALL=C readelf -h "$RUNNER_TEMP/agh-preflight/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
+          grep -F "option enabled '0'" package/wood/adguardhome/files/adguardhome.conf
+          grep -F "PROG=/usr/bin/AdGuardHome" package/wood/adguardhome/files/adguardhome.init
+
+      - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
+        id: make
+        run: |
+          cd openwrt
+          set +e
+          timeout --signal=TERM 280m make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "make 返回 $rc"
+          if [ "$rc" = 0 ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" = 124 ]; then
+            echo "到点，保存进度给下一段"
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          else
+            sh ../scripts/show-failed.sh ../make-output.txt
+            exit 1
+          fi
+          df -h /
+
+      - name: 看一下要保存的大小
+        run: |
+          for d in openwrt openwrt/dl openwrt/tmp/go-build openwrt/build_dir openwrt/staging_dir openwrt/bin; do du -sh "$d" 2>/dev/null; done
+          df -h /
+
+      - name: 保存编译进度（整个 openwrt 目录）
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: 040gmf-tree-${{ github.run_id }}-s1
+
+  stage2:
+    name: 第 2 段：接着编译
+    needs: stage1
+    if: needs.stage1.outputs.done != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.make.outputs.done }}
+      tree_key: 040gmf-tree-${{ github.run_id }}-s2
+    steps:
+      - name: 检出本仓库（要用 scripts/）
+        uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          free -h
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 PonWrt release.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: 取出上一段的编译进度
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: ${{ needs.stage1.outputs.tree_key }}
+          fail-on-cache-miss: true
+
+      - name: 看一下取出来的目录
+        run: |
+          du -sh openwrt 2>/dev/null || true
+          ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
+          df -h /
+
+      - name: 取回源码包（编译进度里不含 dl 目录）
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            040gmf-dl-
+
+      - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
+        run: |
+          cd openwrt
+          mkdir -p dl
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
+          make download -j8 || make download -j1 V=s
+          find dl -maxdepth 1 -type f -size -1024c -delete
+          find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
+          du -sh dl
+
+      - name: 编译（第 2 段，最多 300 分钟，到点保存进度）
+        id: make
+        run: |
+          cd openwrt
+          set +e
+          timeout --signal=TERM 300m make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "make 返回 $rc"
+          if [ "$rc" = 0 ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" = 124 ]; then
+            echo "到点，保存进度给下一段"
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          else
+            sh ../scripts/show-failed.sh ../make-output.txt
+            exit 1
+          fi
+          df -h /
+
+      - name: 看一下要保存的大小
+        run: |
+          for d in openwrt openwrt/dl openwrt/tmp/go-build openwrt/build_dir openwrt/staging_dir openwrt/bin; do du -sh "$d" 2>/dev/null; done
+          df -h /
+
+      - name: 保存编译进度（整个 openwrt 目录）
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: 040gmf-tree-${{ github.run_id }}-s2
+
+  stage3:
+    name: 第 3 段：编完、瘦身、自检、上传
+    needs: [stage1, stage2]
+    if: always() && needs.stage1.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          free -h
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 PonWrt release.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: 取出上一段的编译进度
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: ${{ needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
+          fail-on-cache-miss: true
+
+      - name: 看一下取出来的目录
+        run: |
+          du -sh openwrt 2>/dev/null || true
+          ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
+          df -h /
+
+      - name: 取回源码包（编译进度里不含 dl 目录）
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: 040gmf-dl-${{ hashFiles('feeds.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            040gmf-dl-
+
+      - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
+        run: |
+          cd openwrt
+          mkdir -p dl
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
+          make download -j8 || make download -j1 V=s
+          find dl -maxdepth 1 -type f -size -1024c -delete
+          find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
+          du -sh dl
+
+      - name: 编译（第 3 段：编完）
+        run: |
+          cd openwrt
+          set +e
+          make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != 0 ]; then
+            sh ../scripts/show-failed.sh ../make-output.txt
+            exit 1
+          fi
+
+      - name: 核心 UBI 审计与同批离线包验收
+        run: |
+          set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Final image gate line ${LINENO}, exit ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
+          cd openwrt
+          shopt -s nullglob
+          out=bin/targets/airoha/an7583
+          images=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
+          test "${#images[@]}" -eq 1
+          # Verify the actual sysupgrade FIT, not merely its file name.
+          staging_dir/host/bin/mkimage -l "${images[0]}" > ../CORE-FIT.txt
+          grep -F 'nokia_xg-040g-mf-ubi' ../CORE-FIT.txt
+          if grep -Ei 'fiberhome_hg(5380|5580)a|airoha_an7583-evb-multievb' ../CORE-FIT.txt; then exit 1; fi
+          size="$(stat -c %s "${images[0]}")"
+          test "$size" -gt 0
+          test "$size" -le $((60 * 1024 * 1024))
+          manifests=("$out"/*.manifest)
+          test "${#manifests[@]}" -eq 1
+          for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          for pkg in daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            test -z "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          # Actual final rootfs manifest and all optional APKs must match.
+          for pkg in wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+            printf 'CORE %s\n' "$pkg" >> ../CORE-USB-WIFI.txt
+          done
+          for pkg in kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            apk_file="$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+            test -s "$apk_file"
+            printf 'OPTIONAL %s ' "$pkg" >> ../CORE-USB-WIFI.txt
+            sha256sum "$apk_file" >> ../CORE-USB-WIFI.txt
+          done
+          cfg=(build_dir/target-*/linux-airoha_an7583/linux-*/.config)
+          test "${#cfg[@]}" -eq 1
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
+          readelf -SW "${cfg[0]%/.config}/vmlinux" > ../CORE-ELF-SECTIONS.txt
+          # Inspect the actual patched kernel source, not just the patch file.
+          scu="${cfg[0]%/.config}/drivers/clk/clk-en7523.c"
+          phy="${cfg[0]%/.config}/drivers/phy/airoha/phy-an7583-usb.c"
+          test -f "$scu" && test -f "$phy"
+          python3 - "$scu" "$phy" <<'USB_SCU_AUDIT'
+          import sys
+          from pathlib import Path
+          s,p=(Path(x).read_text() for x in sys.argv[1:])
+          for a,b in [('AIROHA_SCU_SERDES_USB1','AIROHA_SCU_SERDES_USB2'),('AIROHA_SCU_SERDES_USB2','default:')]:
+              start=s.index('case '+a+':',s.index('static int en7581_serdes_phy_set_mode'))
+              end=s.index(('case '+b+':') if b!='default:' else b,start+1)
+              span=s[start:end]
+              assert all(x in span for x in ('PHY_MODE_USB_HOST','PHY_MODE_USB_OTG','PHY_MODE_USB_DEVICE_SS'))
+              print(span)
+          assert 'case PHY_MODE_USB_HOST:' in p
+          USB_SCU_AUDIT
+          sha256sum "$scu" "$phy" > ../CORE-USB-SERDES.txt
+          grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
+          grep -Fx 'CONFIG_NET_NS=y' "${cfg[0]}"
+          grep -Fx 'CONFIG_NAMESPACES=y' "${cfg[0]}"
+          # Extract the actual FIT filesystem payload, never substitute a staging target.
+          fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
+          test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
+          dumpimage -T flat_dt -p "$fit_rootfs_index" -o "$RUNNER_TEMP/040-rootfs.squashfs" "${images[0]}"
+          # Verify the device node in the image without trying to mknod it on the runner.
+          unsquashfs -lls "$RUNNER_TEMP/040-rootfs.squashfs" dev/console > "$RUNNER_TEMP/040-console.txt"
+          grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
+          unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
+          root="$RUNNER_TEMP/040-rootfs"
+          bash "$GITHUB_WORKSPACE/retention-p0/audit-040-target-readpath.sh" "$root" "$GITHUB_WORKSPACE" | tee "$GITHUB_WORKSPACE/P0-TARGET-READPATH.txt"
+          grep -F 'TOTAL target actual PON and pond read/effect fixtures 10' "$GITHUB_WORKSPACE/P0-TARGET-READPATH.txt"
+          grep -Fx 'airoha-ponctl 0.2.0-r2' "${manifests[0]}"
+          grep -Fx 'airoha-pond 0.3.0-r6' "${manifests[0]}"
+          grep -Fx 'luci-app-usbip-control 0.3.0-r2' "${manifests[0]}"
+          bash "$GITHUB_WORKSPACE/retention-p0/audit-image-retention.sh" "$root" "$PWD" "$GITHUB_WORKSPACE" nokia,xg-040g-mf-ubi "$GITHUB_WORKSPACE/P0-ACTUAL-IMAGE.txt"
+          grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"
+          for svc in dae honk adguardhome usbipd mwan3 usbip-control-gateway usbip-control-watchdog; do test -x "$root/etc/init.d/$svc"; done
+          for svc in appfilter omcproxy daed; do test ! -e "$root/etc/init.d/$svc"; done
+          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/sbin/usbip-gateway usr/libexec/rpcd/usbip-control usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/jrccp.multidial usr/libexec/jrccp-proxy-exclusive; do test -x "$root/$f"; done
+          for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
+          for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          # Verify the final embedded executable is exactly the pinned upstream payload.
+          agh="dl/AdGuardHome_linux_arm64-v1.0.2.tar.gz"
+          printf '%s  %s\n' 811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835 "$agh" | sha256sum -c
+          install -d "$RUNNER_TEMP/agh-final-reference"
+          tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-final-reference"
+          cmp "$RUNNER_TEMP/agh-final-reference/AdGuardHome" "$root/usr/bin/AdGuardHome"
+          LC_ALL=C readelf -h "$root/usr/bin/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
+          sha256sum "$root/usr/bin/AdGuardHome" > ../FORMAL-ADGUARDHOME.txt
+          grep -F "option active_backend 'dae'" "$root/etc/config/daede"
+          grep -F "option enable '0'" "$root/etc/config/usbipd"
+          grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
+          grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
+          grep -F "option port '3240'" "$root/etc/config/usbipd"
+          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' -o -name 'S*usbip-control-gateway' -o -name 'S*usbip-control-watchdog' -o -name 'S*mwan3' \) -print -quit)"
+          grep -F 'tcp dport 3240 jump usbip_control_v4_grants' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3240 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3241 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F '0bda:8179' "$root/usr/libexec/usbip-control/server.sh"
+          grep -F 'return 1' "$root/etc/init.d/usbipd"
+          grep -F 'option mmx_mask' "$root/etc/config/mwan3"
+          test "$(grep -cF "option enabled '0'" "$root/etc/config/mwan3")" = 8
+          if grep -F "option enabled '1'" "$root/etc/config/mwan3"; then exit 1; fi
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/mwan3"
+          grep -F '/var/run/jrccp-mwan3.active' "$root/etc/init.d/mwan3"
+          for hook in 15-mwan3 16-mwan3-user; do grep -Fx '[ -f /var/run/jrccp-mwan3.active ] || exit 0' "$root/etc/hotplug.d/iface/$hook"; done
+          test ! -e "$root/var/run/jrccp-mwan3.active"
+          grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/honk"
+          LC_ALL=C readelf -h "$root/usr/sbin/usbip-gateway" | grep -E 'Machine:[[:space:]]*AArch64'
+          if strings "$root/usr/sbin/usbip-gateway" | grep -- '--namespace-test'; then exit 1; fi
+          for f in usr/libexec/usbip-control/server.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft; do
+            cmp "package/wood/luci-app-usbip-control/root/$f" "$root/$f"
+          done
+          cmp package/wood/luci-app-usbip-control/htdocs/luci-static/resources/view/usbip-control.js "$root/www/luci-static/resources/view/usbip-control.js"
+          sha256sum "$root/usr/sbin/usbip-gateway" "$root/usr/libexec/rpcd/usbip-control" "$root/www/luci-static/resources/view/usbip-control.js" > ../FORMAL-USBIP-V4.txt
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/dae"
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/honk"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/honk"
+          # Verify the actual FIT filesystem, not just staged theme sources.
+          grep -F "option mediaurlbase '/luci-static/argon'" "$root/etc/config/luci"
+          grep -F 'build by jrccp' "$root/etc/banner"
+          test -s "$root/www/luci-static/argon/css/cascade.css"
+          test -s "$root/www/luci-static/bootstrap/cascade.css"
+          for theme in argon bootstrap; do
+            for tpl in sysauth footer; do
+              test -s "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut"
+              grep -aF 'build by jrccp' "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut" >/dev/null
+            done
+          done
+          test -s "$root/usr/lib/lua/luci/i18n/argon-config.zh-cn.lmo"
+          # Argon deliberately ships source templates for ABI compatibility.
+          # Parse the actual embedded templates using the build's ucode host
+          # compiler, without executing router login/ubus calls in the runner.
+          ucode_host=
+          for f in staging_dir/hostpkg/bin/ucode staging_dir/host/bin/ucode; do
+            if [ -x "$f" ]; then ucode_host="$f"; break; fi
+          done
+          test -x "$ucode_host"
+          for tpl in sysauth footer; do
+            "$ucode_host" -T, -s -cno-interp,dynlink=luci.core,dynlink=fs,dynlink=uci,dynlink=luci.argon-branding,dynlink=ubus,dynlink=digest,dynlink=log,dynlink=nl80211,dynlink=resolv,dynlink=rtnl,dynlink=uloop -o "$RUNNER_TEMP/argon-$tpl.uc" "$root/usr/share/ucode/luci/template/themes/argon/$tpl.ut"
+            test -s "$RUNNER_TEMP/argon-$tpl.uc"
+          done
+
+          python3 - "$root" <<'JSON_GATE'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for name in ('luci-app-usbip-control','luci-app-daede','luci-app-honk','luci-app-jrccp-multidial'):
+              for base in ('usr/share/luci/menu.d','usr/share/rpcd/acl.d'):
+                  p=root/base/(name+'.json')
+                  data=json.loads(p.read_text()); assert isinstance(data,dict) and data,p
+          JSON_GATE
+          node --check "$root/www/luci-static/resources/view/usbip-control.js"
+          for f in "$root"/www/luci-static/resources/view/daede/*.js; do node --check "$f"; done
+          sh -n "$root/usr/libexec/rpcd/usbip-control"
+          mkdir -p ../release/apk/repo-keys
+          cp "$root"/etc/apk/keys/* ../release/apk/repo-keys/
+          apk="$PWD/staging_dir/host/bin/apk"
+          test -x "$apk"
+          "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          grep -E '^luci-(theme-argon|theme-bootstrap|i18n-argon-config-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
+          # Vantage is built and signed but intentionally stays a same-build optional APK.
+          # Verify exact selected versions and actual packaged paths from APK metadata.
+          for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+            mapfile -t found < <(find bin -type f -name "$pkg-1.4.1-r1*.apk" | sort)
+            test "${#found[@]}" = 1
+            "$apk" --keys-dir "$root/etc/apk/keys" --no-network adbdump "${found[0]}" > "$RUNNER_TEMP/$pkg.adbdump"
+            grep -F '1.4.1-r1' "$RUNNER_TEMP/$pkg.adbdump"
+            sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
+          done
+          grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          grep -F 'footer.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          grep -F 'vantage.css' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          # Every produced APK has a build-key signature; target modules must match image kernel ABI.
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
+          test -s ../FORMAL-APK-VERIFY.txt
+          kernel_abi="$(awk '$1=="kernel"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
+          test -n "$kernel_abi"
+          printf '%s\n' "$kernel_abi" > ../FORMAL-KERNEL-ABI.txt
+          python3 - "$root" "$apk" "$kernel_abi" <<'KMOD_ABI_GATE'
+          import pathlib,subprocess,sys
+          root,apk,abi=sys.argv[1:]
+          modules=list(pathlib.Path('bin/targets/airoha/an7583/packages').glob('kmod-*.apk'))
+          assert modules, 'No same-build module APKs'
+          for path in modules:
+              out=subprocess.check_output([apk,'--keys-dir',root+'/etc/apk/keys','--no-network','adbdump',str(path)],text=True)
+              assert ('kernel='+abi) in out,(path,abi)
+          KMOD_ABI_GATE
+          grep -Fx 'CONFIG_USE_APK=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          make package/index
+          test -n "$(find bin -type f -name packages.adb -print -quit)"
+          printf 'Formal FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon and Bootstrap embedded; Vantage/OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
+
+      - name: Preserve final audit records on failure (no flashable image)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-formal-audit-failure
+          path: |
+            P0-ACTUAL-IMAGE.txt
+            P0-TARGET-READPATH.txt
+            openwrt/P0-PON-READPATH-STAGING.txt
+            CORE-FIT.txt
+            CORE-ELF-SECTIONS.txt
+            CORE-USB-SERDES.txt
+            CORE-USB-WIFI.txt
+            FORMAL-ADGUARDHOME.txt
+            FORMAL-USBIP-V4.txt
+            FORMAL-LUCI-THEMES.txt
+            FORMAL-IMAGE-PACKAGES.txt
+            FORMAL-APK-VERIFY.txt
+            FORMAL-KERNEL-ABI.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 汇总产物
+        run: |
+          OUT=openwrt/bin/targets/airoha/an7583
+          mkdir -p release/firmware release/apk release/build-info
+          # 只要刷机用的 sysupgrade.itb。不放：initramfs 恢复镜像（刷机用不到，私有仓库 artifact 空间小）；
+          # PonWrt 自己的 -ubi-preloader.bin / -ubi-bl31-uboot.fip（主线 U-Boot，不带网页恢复，刷机用 flash-tools/ 里的）
+          find "$OUT" -maxdepth 1 -type f -name '*nokia_xg-040g-mf-ubi*' \
+               ! -name '*initramfs*' ! -name '*preloader*' ! -name '*.fip' -exec cp {} release/firmware/ \;
+          printf '%s\n' 'Offline P0 retention candidate only; not approved to flash. Protected positive service restoration, legacy device backup preflight and actual hardware upgrade/reboot remain release blocked.' > release/firmware/P0-STATUS.txt
+          (cd release/firmware && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
+          cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
+          cp openwrt/.config release/build-info/build.config
+          cp openwrt/P0-STAGING.txt openwrt/P0-PON-READPATH-STAGING.txt P0-ACTUAL-IMAGE.txt P0-TARGET-READPATH.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt release/build-info/
+          # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
+          (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
+          mkdir -p release/apk/geo
+          cp openwrt/offline-geo/*.dat release/apk/geo/
+          printf '%s\n' 'Same build only. Preserve the directory structure; use the supplied repository indexes and public keys. Download only the groups you need to install.' > release/apk/README.txt
+          (cd release/apk && find . -type f -not -name SHA256SUMS.txt -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt)
+          test -s release/apk/SHA256SUMS.txt
+          # daed 源码包放在 kenzok8 的一个滚动发布里，旧文件可能被删 → 留一份
+          mkdir -p release/source-backup
+          cp openwrt/dl/dae-src-*.tar.gz release/source-backup/ 2>/dev/null || true
+          find release -type f | sort
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-P0-offline-candidate-with-apk-NOT-FLASH-APPROVED
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+      # 只要刷机文件时下这个（约 50 MB）：sysupgrade.itb + SHA256SUMS.txt
+      - name: 单独上传刷机文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-P0-offline-candidate-NOT-FLASH-APPROVED
+          path: release/firmware/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 单独上传同批离线 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-P0-candidate-optional-apk
+          path: release/apk/
+          if-no-files-found: error
+          retention-days: 7
+

@@ -72,8 +72,18 @@ if A.board=="040":
  # Retained settings are never overwritten by these verified actual prior
  # firstboot scripts. Put their untouched copies into private escrow for migration audit.
  helper=once(helper,'90-luci-app-daede-init|991_custom_settings','90-luci-app-daede-init|90-honk-autostart|30_luci-theme-argon|30_luci-theme-bootstrap|50-root-passwd|50-dropbear|991_custom_settings')
- helper=once(helper,r'boot-state\.v1|last-service-plan\.v1',r'boot-state\.v1|migration-status\.v1|last-service-plan\.v1')
+ helper=once(helper,r'boot-state\.v1|last-service-plan\.v1',r'boot-state\.v1|migration-status\.v1|deferred-defaults(\/.*)?|last-service-plan\.v1')
  helper += r'''
+
+# A verified new-ROM hook already has an immutable copy in /rom. Record only
+# basename+hash as held migration evidence, not a second program copy.
+jrccp_defer_known_rom_default() {
+ local r="$1" name="$2" hash
+ jrccp_default_provenance "$r" "$name" || return 1
+ hash="$(sha256sum "$r/rom/etc/uci-defaults/$name")" || return 1
+ jrccp_atomic "$r/etc/jrccp-retention/deferred-defaults/$name" "${hash%% *}" || return 1
+ rm -f -- "$r/etc/uci-defaults/$name"
+}
 # Preserve legacy service intent without executing or deleting its original bytes.
 jrccp_escrow_legacy_intent() {
   local r="$1" from target d
@@ -91,7 +101,7 @@ jrccp_escrow_legacy_intent() {
 }
 '''
 helper += exact(H/"safe-off-link.sh","f28e9e0531ba52a2feb1198e211bc11c6782ab4852324ed90a55243579c09db6")
-helper += exact(H/"archive-guard.sh","a877e2ff282d5f1509aa95fbda9e5c19deaeebe7a2089e2709538c1553431171")
+helper += exact(H/"archive-guard.sh","580b2182b4d41dda310c82d5e7769c65a1b1302cb22128bd558404c3bb6143b5")
 safe_write(OVER/"usr/libexec/jrccp-retention.sh",helper,0o755)
 p="lib/preinit/80_mount_root";s=old[p]
 s=once(s,'\tmount_root start "$(compose_rootfs_mount_options)"\n\tboot_run_hook preinit_mount_root','''\tmount_root start "$(compose_rootfs_mount_options)"
@@ -157,8 +167,8 @@ s=once(s,'\t# update wifi config before additional ieee80211 hotplug events','''
 \t# update wifi config before additional ieee80211 hotplug events''')
 s=once(s,'\t[ -f /etc/board.json ] && /sbin/wifi config','\t[ "$JRCCP_BOOT_MODE" != retained ] && [ -f /etc/board.json ] && /sbin/wifi config')
 if A.board=="040":
- s=once(s,'local failed=0 action file path','local failed=0 action file path\n\tcase "$(cat /etc/jrccp-retention/migration-status.v1 2>/dev/null)" in archive-rejected|extraction-failed) echo "jrccp retention: restore error, defaults held"; return 1;; esac')
- s=once(s,'skip) rm -f -- "$path" || failed=1;;','skip) jrccp_quarantine_default "" "$file" || failed=1;;')
+ s=once(s,'local failed=0 action file path','local failed=0 action file path\n\tif [ "$JRCCP_BOOT_MODE" = normal ]; then set -- ./*; [ -e "$1" ] || [ -L "$1" ] || return 0; fi\n\tcase "$(cat /etc/jrccp-retention/migration-status.v1 2>/dev/null)" in archive-rejected|extraction-failed) echo "jrccp retention: restore error, defaults held"; return 1;; esac')
+ s=once(s,'skip) rm -f -- "$path" || failed=1;;','skip) jrccp_defer_known_rom_default "" "$file" || failed=1;;')
  s=once(s,'[ ! -e ./10_disable_services ] || rm -f -- ./10_disable_services || failed=1','jrccp_escrow_legacy_intent "" || failed=1')
  s=once(s,'jrccp_boot_finish "" || logger','if [ "$JRCCP_BOOT_MODE" = retained ]; then jrccp_atomic /etc/jrccp-retention/migration-status.v1 pending-full-verification || failed=1; fi\n\t\tjrccp_boot_finish "" || logger')
 safe_write(BASE/p,s)

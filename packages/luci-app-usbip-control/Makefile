@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-usbip-control
 PKG_VERSION:=0.3.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
 
@@ -13,7 +13,7 @@ define Package/luci-app-usbip-control
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=USB/IP multi-device control center
-  DEPENDS:=+luci-base +rpcd +firewall4 +usbip-client +usbip-server +flock +ip-full +jsonfilter +jshn
+  DEPENDS:=+busybox +luci-base +rpcd +firewall4 +usbip-client +usbip-server +flock +ip-full +jsonfilter +jshn
 endef
 
 define Build/Prepare

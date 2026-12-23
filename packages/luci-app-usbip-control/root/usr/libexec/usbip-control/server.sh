@@ -79,7 +79,8 @@ device_real() {
 device_identity() {
  local p="/sys/bus/usb/devices/$1"
  device_real "$1" || return 1
- inode="$(stat -Lc '%i' "$p" 2>/dev/null)" || return 1
+ command -v stat >/dev/null 2>&1 || { reason=stat_missing; return 1; }
+ inode="$(stat -Lc '%i' "$p" 2>/dev/null)" || { reason=stat_failed; return 1; }
  devnum="$(cat "$p/devnum" 2>/dev/null)" || return 1
  vid="$(cat "$p/idVendor" 2>/dev/null)" || return 1
  product="$(cat "$p/idProduct" 2>/dev/null)" || return 1
@@ -90,7 +91,7 @@ device_identity() {
 device_eligible() {
  local bus="$1" p cls driver fd target busnum devfile lp real n=0 printer=0
  reason=unsupported
- device_identity "$bus" || { reason=virtual_or_unknown; return 1; }
+ device_identity "$bus" || { case "$reason" in stat_missing|stat_failed) ;; *) reason=virtual_or_unknown;; esac; return 1; }
  [ "$vid:$product" != 0bda:8179 ] || { reason=network; return 1; }
  p="/sys/bus/usb/devices/$bus"
  [ "$(cat "$p/bDeviceClass" 2>/dev/null)" = 00 ] || return 1

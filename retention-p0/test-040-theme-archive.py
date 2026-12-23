@@ -24,6 +24,7 @@ cases=[
  ('stock-readme',{bg+'README.md':(readme,0o644)},True),
  ('stock-readme-altered',{bg+'README.md':(b'altered',0o644)},False),
  ('valid-background',{bg+'user image.png':(png,0o644)},True),
+ ('large-stream-background',{bg+'synthetic.mp4':(b'\x00\x00\x00\x18ftypisom'+b'\0'*(8*1024*1024),0o644)},True),
  ('valid-branding',valid_assets,True),
  ('valid-empty-state',{bd+'current.json':(b'{ "favicon": "", "logo": "" }\n',0o644)},True),
  ('missing-referenced-image',{bd+'current.json':(state,0o644)},False),

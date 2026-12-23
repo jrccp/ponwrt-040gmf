@@ -46,12 +46,15 @@ jrccp_validate_archive() (
             split(detail[k],meta,/[[:space:]]+/);
             size=meta[3];
             if(substr(detail[k],1,10)~/[xstST]/ || size!~/^[0-9]+$/ || size<1 || size>33554432) bad=1;
+            if(p=="www/luci-static/argon/background/README.md" && size!=60) bad=1;
+            if(p~/^www\/luci-static\/argon\/branding\/.*\.(json|webmanifest)$/ && size>1024) bad=1;
+            if(p~/^www\/luci-static\/argon\/branding\/.*\.png$/ && (size<67 || size>1048576)) bad=1;
             total_theme+=size; if(total_theme>33554432) bad=1;
             print $0 >> theme;
           }
         }
         if(p~/^etc\/uci-defaults(\/|$)/ && !(p=="etc/uci-defaults"&&ty[k]=="d") && !(p=="etc/uci-defaults/10_disable_services"&&ty[k]=="-")) bad=1;
-        if(p~/^etc\/jrccp-retention\/(boot-state\.v1|migration-status\.v1|last-service-plan\.v1|service-plan-applied\.v1|quarantine)(\/|$)/) bad=1;
+        if(p~/^etc\/jrccp-retention\/(boot-state\.v1|migration-status\.v1|deferred-defaults|last-service-plan\.v1|service-plan-applied\.v1|quarantine)(\/|$)/) bad=1;
         if(ty[k]=="l") {
             # The one stock 233-generated Samba runtime link is known data+template-derived.
             # Older stock archives may include it. No other old link is permitted.
@@ -108,6 +111,29 @@ jrccp_validate_theme_members() (
     : >"$d/theme-assets"; : >"$d/theme-refs"
     while IFS= read -r member; do
         p="$member"; while [ "${p#./}" != "$p" ]; do p="${p#./}"; done
+        # Background media can be large. Read its 12-byte magic in a streaming
+        # pipeline, drain the remainder, and retain tar's actual status.
+        # No second 32-MiB copy on router tmpfs. tar listing+gzip -t already
+        # checked size/CRC; actual tar extraction still must succeed.
+        case "$p" in
+          www/luci-static/argon/background/README.md) ;;
+          www/luci-static/argon/background/*)
+            rm -f "$d/tar.rc" "$d/magic"
+            (
+              case "$format" in
+                gzip) tar -xOzf "$archive" "$member" 2>"$d/body.err";;
+                plain) tar -xOf "$archive" "$member" 2>"$d/body.err";;
+              esac
+              printf '%s\n' "$?" >"$d/tar.rc"
+            ) | { hexdump -v -n 12 -e '1/1 "%02x"' >"$d/magic" && cat >/dev/null; } || return 1
+            [ "$(cat "$d/tar.rc")" = 0 ] && [ ! -s "$d/body.err" ] || return 1
+            headhex="$(cat "$d/magic")"
+            case "$p:$headhex" in
+              *.jpg:ffd8ff*|*.jpeg:ffd8ff*|*.gif:474946383761*|*.gif:474946383961*|*.png:89504e470d0a1a0a*|*.webp:52494646????????57454250|*.mp4:????????66747970*|*.webm:1a45dfa3*) ;;
+              *) return 1;;
+            esac
+            continue;;
+        esac
         f="$d/theme-body"; rm -f "$f"
         case "$format" in
             gzip) tar -xOzf "$archive" "$member" >"$f" 2>"$d/body.err" || return 1;;
@@ -140,15 +166,6 @@ jrccp_validate_theme_members() (
             ending="$(tail -c 12 "$f" | hexdump -v -e '1/1 "%02x"')" || return 1
             [ "$headhex" = 89504e470d0a1a0a0000000d49484452 ] && [ "$ending" = 0000000049454e44ae426082 ] && LC_ALL=C grep -q 'IDAT' "$f" || return 1
             printf '%s\n' "$stem" >>"$d/theme-assets";;
-          www/luci-static/argon/background/*)
-            headhex="$(hexdump -v -n 12 -e '1/1 "%02x"' "$f")" || return 1
-            case "$p:$headhex" in
-              *.jpg:ffd8ff*|*.jpeg:ffd8ff*|*.gif:474946383761*|*.gif:474946383961*|*.png:89504e470d0a1a0a*|*.webp:52494646????????57454250|*.mp4:????????66747970*|*.webm:1a45dfa3*) ;;
-              *) return 1;;
-            esac
-            # Filename/type/magic and non-executable mode only. Full codec decoding is a
-            # separate optional local media validation. Never allow SVG, JS, HTML or PHP.
-            ;;
           *) return 1;;
         esac
     done <"$members"

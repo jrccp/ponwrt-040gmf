@@ -36,7 +36,7 @@ work="$(mktemp -d)"; trap 'rm -rf -- "$work"' EXIT
  readelf -h "$root/bin/busybox" | grep -F 'AArch64'
  sha256sum "$root/bin/busybox"
  mkdir "$work/apps" "$work/no-services"
- for app in tar gzip awk; do
+ for app in tar gzip awk hexdump grep tr tail wc sha256sum head; do
   printf '#!/bin/sh\nexec "%s" -L "%s" "%s" %s "$@"\n' "$qemu" "$root" "$root/bin/busybox" "$app" > "$work/apps/$app"
   chmod 0755 "$work/apps/$app"
  done
@@ -44,6 +44,10 @@ work="$(mktemp -d)"; trap 'rm -rf -- "$work"' EXIT
  JRCCP_ARCHIVE_HELPER="$helper" PATH="$work/apps:$PATH" python3 "$repo/retention-p0/test-archive-guard.py" | tee "$work/archive-proof.txt"
  grep -F '28 archive acceptance path/type tests' "$work/archive-proof.txt"
  test "$(grep -c '^PASS ' "$work/archive-proof.txt")" = 28
+ if [ "$board" = nokia,xg-040g-mf-ubi ]; then
+  PATH="$work/apps:$PATH" TEST_BACKEND=actual-new-040-BusyBox python3 "$repo/retention-p0/test-040-theme-archive.py" | tee "$work/theme-proof.txt"
+  grep -F 'TOTAL actual-new-040-BusyBox 29' "$work/theme-proof.txt"
+ fi
  # Use actual ARM ash to make sure helper and manifest logic can be sourced on target.
  "$qemu" -L "$root" "$root/bin/busybox" sh -c '. "$1"; jrccp_capture_manifest "$2" "$3"' -- "$helper" "$work/no-services" "$board" > "$work/manifest"
  grep -Fx "board=$board" "$work/manifest"

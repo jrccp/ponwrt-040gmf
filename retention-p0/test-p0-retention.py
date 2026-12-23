@@ -144,6 +144,12 @@ with tempfile.TemporaryDirectory(prefix="retention-other-") as temp:
     q=sh(helper,r,f'JRCCP_BOOT_MODE=retained; jrccp_default_action "{hook}"')
     ok("040 hold retained mutator "+hook,q.stdout.strip()=="skip")
    ok("040 staged preinit blocks false success after tar extraction error","migration-status.v1 extraction-failed" in (base/"lib/preinit/80_mount_root").read_text() and "restore error, defaults held" in (base/"etc/init.d/boot").read_text())
+   oldhook=put(r,"etc/uci-defaults/90-honk-autostart","safe-ROM-fixture",0o755)
+   put(r,"rom/etc/uci-defaults/90-honk-autostart","safe-ROM-fixture",0o755)
+   digest=hashlib.sha256(oldhook.read_bytes()).hexdigest()
+   q=sh(helper,r,'jrccp_defer_known_rom_default "$r" 90-honk-autostart')
+   ok("040 held ROM default leaves only tiny hash, immutable body preserved",q.returncode==0 and not oldhook.exists() and (r/"rom/etc/uci-defaults/90-honk-autostart").read_text()=="safe-ROM-fixture" and (r/"etc/jrccp-retention/deferred-defaults/90-honk-autostart").read_text().strip()==digest)
+   ok("040 normal boot with no defaults avoids commit/sync", 'if [ "$JRCCP_BOOT_MODE" = normal ]; then set -- ./*' in (base/"etc/init.d/boot").read_text())
    # Replay exact patched upstream migration with paths relocated and UCI stub.
    agh=stage/"package/wood/adguardhome/files/adguardhome.defaults"
    qroot=Path(temp)/"agh-collision"

@@ -1,7 +1,7 @@
 name: P0 retention preflight (no flashable artifacts)
 on:
   push:
-    branches: [040-p0-theme-preflight-v6-20261223]
+    branches: [040-p0-v7-minimal-preflight-20261223]
     paths: ['.github/workflows/retention-p0-preflight.yml', 'retention-p0/**']
   workflow_dispatch:
 permissions:
@@ -43,7 +43,7 @@ jobs:
           set -euxo pipefail
           cd retention-p0
           python3 test-p0-retention.py | tee TEST-SHELL.txt
-          grep -F 'PASS TOTAL 76' TEST-SHELL.txt
+          grep -F 'PASS TOTAL 78' TEST-SHELL.txt
           python3 test-off-init.py | tee TEST-OFF-PATH.txt
           grep -F 'PASS OFF-PATH TOTAL 5' TEST-OFF-PATH.txt
           python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
@@ -55,7 +55,7 @@ jobs:
           if ! command -v hexdump >/dev/null; then sudo apt-get update && sudo apt-get install -y bsdextrautils; fi
           cd retention-p0
           TEST_BACKEND=GNU python3 test-040-theme-archive.py | tee TEST-040-THEME-GNU.txt
-          grep -F 'TOTAL GNU 28' TEST-040-THEME-GNU.txt
+          grep -F 'TOTAL GNU 29' TEST-040-THEME-GNU.txt
       - name: Real BusyBox archive applets (runner version, not target image)
         shell: bash
         run: |
@@ -71,7 +71,31 @@ jobs:
           PATH="$RUNNER_TEMP/busybox-apps:$PATH" python3 test-archive-guard.py | tee TEST-ARCHIVE-BUSYBOX.txt
           grep -F '28 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
           PATH="$RUNNER_TEMP/busybox-apps:$PATH" TEST_BACKEND=BusyBox python3 test-040-theme-archive.py | tee TEST-040-THEME-BUSYBOX.txt
-          grep -F 'TOTAL BusyBox 28' TEST-040-THEME-BUSYBOX.txt
+          grep -F 'TOTAL BusyBox 29' TEST-040-THEME-BUSYBOX.txt
+      - name: Locked PON read-path staging and minimal USBIP stat contract
+        shell: bash
+        run: |
+          set -euxo pipefail
+          root="$RUNNER_TEMP/pon-stage-proof"
+          source='https://raw.githubusercontent.com/pbs05/openwrt-pon-userspace/c5c145a5dd551d78ae6384627b3257d3809ffdff'
+          for spec in 'airoha-ponctl:pon.init' 'airoha-pon-daemons:airoha-pond.init'; do
+            package="${spec%%:*}"
+            init="${spec#*:}"
+            mkdir -p "$root/feeds/pon_userspace/$package/files"
+            curl -fsSL --retry 3 --max-time 45 "$source/$package/Makefile" > "$root/feeds/pon_userspace/$package/Makefile"
+            curl -fsSL --retry 3 --max-time 45 "$source/$package/files/$init" > "$root/feeds/pon_userspace/$package/files/$init"
+          done
+          python3 retention-p0/stage-040-pon-readpath.py "$root" | tee retention-p0/TEST-PON-STAGING.txt
+          grep -F 'PASS fixed source and release bump airoha-ponctl 2' retention-p0/TEST-PON-STAGING.txt
+          grep -F 'PASS fixed source and release bump airoha-pon-daemons 6' retention-p0/TEST-PON-STAGING.txt
+          python3 retention-p0/test-usbip-stat-contract.py packages/luci-app-usbip-control/root/usr/libexec/usbip-control/server.sh | tee retention-p0/TEST-USBIP-STAT.txt
+          grep -F 'TOTAL USBIP stat contract 3' retention-p0/TEST-USBIP-STAT.txt
+          sh -n retention-p0/audit-040-target-readpath.sh
+          node --check packages/luci-app-usbip-control/htdocs/luci-static/resources/view/usbip-control.js
+          node packages/luci-app-usbip-control/tests/test-view.js packages/luci-app-usbip-control/htdocs/luci-static/resources/view/usbip-control.js
+          grep -F 'CONFIG_BUSYBOX_CONFIG_STAT=y' retention-p0/next-build-040gmf.yml
+          grep -F 'CONFIG_BUSYBOX_CONFIG_FEATURE_STAT_FORMAT=y' retention-p0/next-build-040gmf.yml
+          grep -F '# CONFIG_PACKAGE_coreutils-stat is not set' retention-p0/next-build-040gmf.yml
       - name: Save P0 preflight evidence only
         if: always()
         uses: actions/upload-artifact@v4
@@ -84,5 +108,7 @@ jobs:
             retention-p0/TEST-ARCHIVE-GNU.txt
             retention-p0/TEST-ARCHIVE-BUSYBOX.txt
             retention-p0/BUSYBOX-VERSION.txt
+            retention-p0/TEST-PON-STAGING.txt
+            retention-p0/TEST-USBIP-STAT.txt
             retention-p0/TEST-040-THEME-GNU.txt
             retention-p0/TEST-040-THEME-BUSYBOX.txt

@@ -19,6 +19,8 @@ const hints={
 	storage_or_hub:'USB 存储或 Hub 禁止共享',
 	network:'USB 网络/Wi-Fi 设备禁止共享',
 	virtual_or_unknown:'虚拟导入或不可识别设备禁止再次导出',
+	stat_missing:'系统缺少设备身份检查工具 stat，禁止共享；升级到兼容固件或安装对应同批工具',
+	stat_failed:'设备身份读取失败，可能已拔出或 stat 不兼容；禁止共享',
 	externally_bound:'已由外部服务绑定，不会接管',
 	p910nd:'p910nd 正在使用打印服务，请先自行停止',
 	local_driver:'本地驱动占用或类型未知',
