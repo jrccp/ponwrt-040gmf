@@ -179,6 +179,8 @@ jobs:
           done
           cp -a feeds/packages/net/adguardhome/files package/wood/adguardhome/
           cd ..
+          # The native OpenWrt AGH recipe lacks the explicit opt-in used by the other line.
+          python3 scripts/prepare-openonu-agh.py openwrt
           # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
           chmod 755 openwrt/package/wood/honk/files/honk.init \
                     openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
