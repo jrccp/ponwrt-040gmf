@@ -1,0 +1,11 @@
+netifd 2026.12.12~9cc9a5aa-r1
+firewall4 2026.11.08~3722eadc-r2
+nftables-json 1.1.7-r1
+uci 2026.03.12~74f6277a-r1
+dnsmasq-full 2.93-r21
+odhcpd-ipv6only 2026.12.05~d9dd1aa8-r2
+ppp 2.5.5-r2
+ppp-mod-pppoe 2.5.5-r2
+kmod-airoha-xpon 6.18.67-r72
+luci-app-pon 0.1.0-r6
+fstools 2026.11.28~b5f65a44-r1

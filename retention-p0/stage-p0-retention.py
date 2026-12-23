@@ -71,7 +71,7 @@ if A.board=="040":
         if(p~/^(etc''')
  # Retained settings are never overwritten by these verified actual prior
  # firstboot scripts. Put their untouched copies into private escrow for migration audit.
- helper=once(helper,'90-luci-app-daede-init|991_custom_settings','90-luci-app-daede-init|90-honk-autostart|30_luci-theme-argon|30_luci-theme-bootstrap|50-root-passwd|50-dropbear|991_custom_settings')
+ helper=once(helper,'90-luci-app-daede-init|991_custom_settings','90-luci-app-daede-init|90-honk-autostart|30_luci-theme-argon|30_luci-theme-bootstrap|50-root-passwd|50-dropbear|00_uhttpd_ubus|10-fstab|10_migrate-shadow|11_network-migrate-bridges|12_network-generate-ula|14_migrate-dhcp-release|14_network-generate-duid|15_migrate-time-zonename|50-dnsmasq-migrate-ipset.sh|50-dnsmasq-migrate-resolv-conf-auto.sh|50-migrate-rpcd-ubus-sock.sh|60_luci-mwan3|mwan3-migrate-flush_conntrack|adguardhome|991_custom_settings')
  helper=once(helper,r'boot-state\.v1|last-service-plan\.v1',r'boot-state\.v1|migration-status\.v1|deferred-defaults(\/.*)?|last-service-plan\.v1')
  helper += r'''
 

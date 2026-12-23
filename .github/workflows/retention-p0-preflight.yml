@@ -1,7 +1,7 @@
 name: P0 retention preflight (no flashable artifacts)
 on:
   push:
-    branches: [040-p0-v7-minimal-preflight-20261223]
+    branches: [040-p0-v8-core-clean-preflight-20261223]
     paths: ['.github/workflows/retention-p0-preflight.yml', 'retention-p0/**']
   workflow_dispatch:
 permissions:
@@ -43,7 +43,7 @@ jobs:
           set -euxo pipefail
           cd retention-p0
           python3 test-p0-retention.py | tee TEST-SHELL.txt
-          grep -F 'PASS TOTAL 78' TEST-SHELL.txt
+          grep -F 'PASS TOTAL 106' TEST-SHELL.txt
           python3 test-off-init.py | tee TEST-OFF-PATH.txt
           grep -F 'PASS OFF-PATH TOTAL 5' TEST-OFF-PATH.txt
           python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
@@ -96,6 +96,19 @@ jobs:
           grep -F 'CONFIG_BUSYBOX_CONFIG_STAT=y' retention-p0/next-build-040gmf.yml
           grep -F 'CONFIG_BUSYBOX_CONFIG_FEATURE_STAT_FORMAT=y' retention-p0/next-build-040gmf.yml
           grep -F '# CONFIG_PACKAGE_coreutils-stat is not set' retention-p0/next-build-040gmf.yml
+      - name: Same-board core direct preservation and fresh retained difference guard
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd retention-p0
+          python3 verify-core-compat.py core-compat-baseline.tsv core-compat-baseline.tsv | tee TEST-CORE-CONTRACT.txt
+          grep -F 'TOTAL unchanged core contracts 11' TEST-CORE-CONTRACT.txt
+          for p in netifd firewall4 uci; do
+            sed "s/^$p .*/$p synthetic_changed/" core-compat-baseline.tsv > "$RUNNER_TEMP/core-changed.txt"
+            if python3 verify-core-compat.py core-compat-baseline.tsv "$RUNNER_TEMP/core-changed.txt"; then exit 1; fi
+          done
+          python3 test-clean-restore-delta.py | tee TEST-CLEAN-DELTA.txt
+          grep -F 'TOTAL clean delta isolated fixture 15' TEST-CLEAN-DELTA.txt
       - name: Save P0 preflight evidence only
         if: always()
         uses: actions/upload-artifact@v4
@@ -110,5 +123,7 @@ jobs:
             retention-p0/BUSYBOX-VERSION.txt
             retention-p0/TEST-PON-STAGING.txt
             retention-p0/TEST-USBIP-STAT.txt
+            retention-p0/TEST-CORE-CONTRACT.txt
+            retention-p0/TEST-CLEAN-DELTA.txt
             retention-p0/TEST-040-THEME-GNU.txt
             retention-p0/TEST-040-THEME-BUSYBOX.txt

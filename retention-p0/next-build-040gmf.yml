@@ -12,7 +12,7 @@ name: 040GMF P0 retention offline candidate · jrccp
 
 on:
   push:
-    branches: [040gmf-retention-p0-v7-20261223]
+    branches: [040gmf-retention-p0-v8-20261223]
     paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**', 'retention-p0/**']
   workflow_dispatch:
     inputs:
@@ -699,6 +699,7 @@ jobs:
           test "$size" -le $((60 * 1024 * 1024))
           manifests=("$out"/*.manifest)
           test "${#manifests[@]}" -eq 1
+          python3 "$GITHUB_WORKSPACE/retention-p0/verify-core-compat.py" "$GITHUB_WORKSPACE/retention-p0/core-compat-baseline.tsv" "${manifests[0]}" | tee ../P0-CORE-COMPAT.txt
           for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
@@ -923,7 +924,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/P0-STAGING.txt openwrt/P0-PON-READPATH-STAGING.txt P0-ACTUAL-IMAGE.txt P0-TARGET-READPATH.txt release/build-info/
+          cp openwrt/P0-STAGING.txt openwrt/P0-PON-READPATH-STAGING.txt P0-ACTUAL-IMAGE.txt P0-TARGET-READPATH.txt P0-CORE-COMPAT.txt release/build-info/
           cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
