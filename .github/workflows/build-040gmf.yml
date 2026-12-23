@@ -8,12 +8,12 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: 040GMF formal full · jrccp · USB/IP per-device & multidial candidate
+name: 040GMF P0 retention offline candidate · jrccp
 
 on:
   push:
-    branches: [040gmf-multi-usb-20261223-v4]
-    paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**']
+    branches: [040gmf-retention-p0-20261223]
+    paths: ['.github/workflows/build-040gmf.yml', 'packages/**', 'scripts/**', 'retention-p0/**']
   workflow_dispatch:
     inputs:
       geosite_tag:
@@ -78,7 +78,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -390,6 +390,13 @@ jobs:
           sha256sum ./*.dat | tee "$GITHUB_WORKSPACE/geodata-sha256.txt"
           echo "geosite_tag=$GS geoip_tag=$GI" >> "$GITHUB_WORKSPACE/geodata-sha256.txt"
 
+      - name: Stage board-bound P0 retained-settings candidate
+        run: |
+          set -Eeuo pipefail
+          python3 retention-p0/stage-p0-retention.py openwrt --board 040 | tee openwrt/P0-STAGING.txt
+          grep -F 'CANDIDATE staged' openwrt/P0-STAGING.txt
+          # This remains an offline candidate: protected-service positive activation and hardware P0 are pending.
+
       - name: 下载源码包
         run: |
           cd openwrt
@@ -492,7 +499,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -607,7 +614,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -740,6 +747,7 @@ jobs:
           grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
           unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
           root="$RUNNER_TEMP/040-rootfs"
+          bash "$GITHUB_WORKSPACE/retention-p0/audit-image-retention.sh" "$root" "$PWD" "$GITHUB_WORKSPACE" nokia,xg-040g-mf-ubi "$GITHUB_WORKSPACE/P0-ACTUAL-IMAGE.txt"
           grep -RqsF 'xgpon_stock_bwmap=1' "$root/etc/modules.d"
           for svc in dae honk adguardhome usbipd mwan3 usbip-control-gateway usbip-control-watchdog; do test -x "$root/etc/init.d/$svc"; done
           for svc in appfilter omcproxy daed; do test ! -e "$root/etc/init.d/$svc"; done
@@ -891,10 +899,12 @@ jobs:
           # PonWrt 自己的 -ubi-preloader.bin / -ubi-bl31-uboot.fip（主线 U-Boot，不带网页恢复，刷机用 flash-tools/ 里的）
           find "$OUT" -maxdepth 1 -type f -name '*nokia_xg-040g-mf-ubi*' \
                ! -name '*initramfs*' ! -name '*preloader*' ! -name '*.fip' -exec cp {} release/firmware/ \;
+          printf '%s\n' 'Offline P0 retention candidate only; not approved to flash. Protected positive service restoration, legacy device backup preflight and actual hardware upgrade/reboot remain release blocked.' > release/firmware/P0-STATUS.txt
           (cd release/firmware && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
+          cp openwrt/P0-STAGING.txt P0-ACTUAL-IMAGE.txt release/build-info/
           cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
@@ -911,7 +921,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-full-and-offline-apk
+          name: 040gmf-P0-offline-candidate-with-apk-NOT-FLASH-APPROVED
           path: release/
           if-no-files-found: error
           retention-days: 7
@@ -920,7 +930,7 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-full-firmware
+          name: 040gmf-P0-offline-candidate-NOT-FLASH-APPROVED
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -928,7 +938,8 @@ jobs:
       - name: 单独上传同批离线 APK
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-optional-apk
+          name: 040gmf-P0-candidate-optional-apk
           path: release/apk/
           if-no-files-found: error
           retention-days: 7
+
