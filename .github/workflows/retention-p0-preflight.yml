@@ -1,0 +1,66 @@
+name: P0 retention preflight (no flashable artifacts)
+on:
+  push:
+    branches: [p0-retention-preflight-20261223]
+    paths: ['.github/workflows/retention-p0-preflight.yml', 'retention-p0/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: p0-retention-preflight-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Retrieve locked sources and check identical base scripts
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd retention-p0
+          pon='https://raw.githubusercontent.com/pbs05/ponwrt/22ef18f93797d21144bf9d47aac69e314372ee30/package/base-files/files'
+          imm='https://raw.githubusercontent.com/immortalwrt/immortalwrt/4eb6bce362234263724705f2a3461b3cc3f3d4f9/package/base-files/files'
+          for f in etc/init.d/boot lib/preinit/80_mount_root sbin/sysupgrade etc/sysupgrade.conf; do
+            mkdir -p "pinned-source/$(dirname "$f")"
+            curl -fsSL --retry 3 --max-time 45 "$pon/$f" > "pinned-source/$f"
+            curl -fsSL --retry 3 --max-time 45 "$imm/$f" > "$RUNNER_TEMP/imm-source"
+            cmp "pinned-source/$f" "$RUNNER_TEMP/imm-source"
+          done
+          curl -fsSL --retry 3 --max-time 45 'https://raw.githubusercontent.com/immortalwrt/packages/1b1c520da8b5249c6c902e42bf6685c21c5e4d55/net/adguardhome/files/adguardhome.defaults' > pinned-source/adguardhome.defaults
+          sha256sum pinned-source/etc/init.d/boot pinned-source/lib/preinit/80_mount_root pinned-source/sbin/sysupgrade pinned-source/etc/sysupgrade.conf pinned-source/adguardhome.defaults
+      - name: Isolate exact-source staging and shell P0 tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd retention-p0
+          python3 test-p0-retention.py | tee TEST-SHELL.txt
+          grep -F 'PASS TOTAL 42' TEST-SHELL.txt
+          python3 test-archive-guard.py | tee TEST-ARCHIVE-GNU.txt
+          grep -F '16 archive acceptance path/type tests' TEST-ARCHIVE-GNU.txt
+      - name: Real BusyBox archive applets (runner version, not target image)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y busybox
+          busybox | head -n 2 > retention-p0/BUSYBOX-VERSION.txt || true
+          mkdir -p "$RUNNER_TEMP/busybox-apps"
+          for applet in tar gzip awk; do ln -s "$(command -v busybox)" "$RUNNER_TEMP/busybox-apps/$applet"; done
+          cd retention-p0
+          PATH="$RUNNER_TEMP/busybox-apps:$PATH" python3 test-archive-guard.py | tee TEST-ARCHIVE-BUSYBOX.txt
+          grep -F '16 archive acceptance path/type tests' TEST-ARCHIVE-BUSYBOX.txt
+      - name: Save P0 preflight evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: P0-retention-preflight-logs-not-firmware
+          if-no-files-found: ignore
+          path: |
+            retention-p0/TEST-SHELL.txt
+            retention-p0/TEST-ARCHIVE-GNU.txt
+            retention-p0/TEST-ARCHIVE-BUSYBOX.txt
+            retention-p0/BUSYBOX-VERSION.txt
