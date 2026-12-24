@@ -1,5 +1,5 @@
 # Exact cache from successful build stage of 51464438380; no change to firmware source.
-name: OpenONU 040MF exact cached final audit · native BWmap ELF check
+name: OpenONU 040MF exact cached final audit · complete native PON diagnostics
 on:
   push:
     branches: [040mf-openonu-lts-20261224]
@@ -274,17 +274,34 @@ jobs:
           for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
           for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
           # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
-          python3 ../scripts/audit-openonu-040-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-OPENONU-WEB.txt
           module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
           test "$(printf '%s\n' "$module" | grep -c .)" = 1
-          # Source is locked and the actual built copy must be byte-identical.
+          # All independent post-extraction gates run even if one fails; release remains fail-closed.
+          trap - ERR
+          set +e
+          failed=0
+          : > ../FORMAL-OPENONU-GATES.txt
+          echo "::group::Independent gate web"
+          (
+          set -Eeuo pipefail
+          python3 ../scripts/audit-openonu-040-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-OPENONU-WEB.txt
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'web' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate native-source"
+          (
+          set -Eeuo pipefail
+          # Source is locked; AUTOREMOVE intentionally discards the compiled copy. Reproduce it separately.
           test "$(git rev-parse HEAD)" = "$OPENONU_COMMIT"
           native_src=package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
           git show "$OPENONU_COMMIT:$native_src" > "$RUNNER_TEMP/native-xgpon.c"
           cmp "$native_src" "$RUNNER_TEMP/native-xgpon.c"
-          mapfile -t built_src < <(find build_dir -type f -name airoha-xpon-xgpon.c | sort)
-          test "${#built_src[@]}" -gt 0
-          for f in "${built_src[@]}"; do cmp "$native_src" "$f"; done
+          grep -Fx 'CONFIG_AUTOREMOVE=y' .config
+          grep -F '$(PKG_BUILD_DIR)/.autoremove' include/package.mk
+          find build_dir -path '*/airoha-xpon/.autoremove' -print | tee -a ../FORMAL-OPENONU-WEB.txt
+          test -n "$(find build_dir -path '*/airoha-xpon/.autoremove' -print -quit)"
           python3 ../scripts/preflight-openonu-native.py "$PWD" >> ../FORMAL-OPENONU-WEB.txt
           grep -F 'MODULE_INFO_STRIP(parm, #_parm ":" desc)' "${cfg[0]%/.config}/include/linux/moduleparam.h"
           grep -F 'Restore stock XG-PON BWmap check baseline' "$native_src"
@@ -300,8 +317,17 @@ jobs:
           else
             strings "$module" | grep -F 'Restore stock XG-PON BWmap check baseline'
           fi
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'native-source' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate real-module-elf"
+          (
+          set -Eeuo pipefail
           readelf -SW "$module" >> ../FORMAL-OPENONU-WEB.txt
           readelf -p .modinfo "$module" | tee -a ../FORMAL-OPENONU-WEB.txt
+          readelf -rW "$module" | sed -n '/Relocation section .*\.rela__param/,/^$/p' > ../FORMAL-PON-PARAM-RELOCS.txt
           python3 - "$module" <<'PON_PARAM_ELF' | tee -a ../FORMAL-OPENONU-WEB.txt
           import sys,struct
           from elftools.elf.elffile import ELFFile
@@ -334,18 +360,42 @@ jobs:
               assert len(found)==1,found
               print('PASS actual ELF __param xgpon_stock_bwmap int 0644 default=-1')
           PON_PARAM_ELF
-          sha256sum "$module" "$native_src" >> ../FORMAL-OPENONU-WEB.txt
+          sha256sum "$module" package/pon/airoha-xpon/src/airoha-xpon-xgpon.c >> ../FORMAL-OPENONU-WEB.txt
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'real-module-elf' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate core-and-offline-packages"
+          (
+          set -Eeuo pipefail
           for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
             awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           done
           for pkg in luci-app-ddns-go ddns-go kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
             test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'core-and-offline-packages' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate multidial-usbip-views"
+          (
+          set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/multi-final/tests" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial"
           cp ../packages/luci-app-jrccp-multidial/tests/test_view.js "$RUNNER_TEMP/multi-final/tests/"
           cp "$root/www/luci-static/resources/view/jrccp-multidial/index.js" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial/"
           node "$RUNNER_TEMP/multi-final/tests/test_view.js" >> ../FORMAL-OPENONU-WEB.txt
           node ../packages/luci-app-usbip-control/tests/test-view.js "$root/www/luci-static/resources/view/usbip-control.js" >> ../FORMAL-OPENONU-WEB.txt
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'multidial-usbip-views' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate native-upgrade-and-themes"
+          (
+          set -Eeuo pipefail
           # Keep native OpenONU core package versions, record actual installed versions independently.
           awk '$1=="kernel" && $2 ~ /^6\.18\.66/{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           sha256sum -c OPENONU-NATIVE-UPGRADE.txt
@@ -363,9 +413,25 @@ jobs:
           grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           grep -F 'footer.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           grep -F 'vantage.css' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'native-upgrade-and-themes' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate all-apk-signatures"
+          (
+          set -Eeuo pipefail
           # Every produced APK has a build-key signature; target modules must match image kernel ABI.
           find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
           test -s ../FORMAL-APK-VERIFY.txt
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'all-apk-signatures' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate all-kmod-abi"
+          (
+          set -Eeuo pipefail
           kernel_abi="$(awk '$1=="kernel"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
           test -n "$kernel_abi"
           printf '%s\n' "$kernel_abi" > ../FORMAL-KERNEL-ABI.txt
@@ -378,10 +444,69 @@ jobs:
               out=subprocess.check_output([apk,'--keys-dir',root+'/etc/apk/keys','--no-network','adbdump',str(path)],text=True)
               assert ('kernel='+abi) in out,(path,abi)
           KMOD_ABI_GATE
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'all-kmod-abi' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate single-package-reproduction"
+          (
+          set -Eeuo pipefail
+          # Reproduce only this one package; restore original signed APK even on failure.
+          native_src=package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
+          mapfile -t original_apks < <(find bin -type f -name 'kmod-airoha-xpon-[0-9]*.apk' | sort)
+          test "${#original_apks[@]}" = 1
+          original="${original_apks[0]}"
+          mkdir -p "$RUNNER_TEMP/pon-original" "$RUNNER_TEMP/pon-rebuilt"
+          cp -a "$original" "$RUNNER_TEMP/pon-original.apk"
+          sha256sum "$original" "$module" "${images[0]}" .config > ../FORMAL-PON-REPRO-SHA.txt
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/original-apks-sha.txt"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "$original"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/pon-original" "$original"
+          mapfile -t orig_mod < <(find "$RUNNER_TEMP/pon-original" -type f -name airoha-xpon.ko)
+          test "${#orig_mod[@]}" = 1
+          cmp "$module" "${orig_mod[0]}"
+          echo 'PASS original signed APK module is byte-identical to extracted FIT module'
+          restore_original() { mkdir -p "$(dirname "$original")"; cp -a "$RUNNER_TEMP/pon-original.apk" "$original"; }
+          trap restore_original EXIT
+          make package/pon/airoha-xpon/clean V=s
+          make package/pon/airoha-xpon/compile CONFIG_AUTOREMOVE= V=s > "$RUNNER_TEMP/pon-reproduce.log" 2>&1 || { tail -100 "$RUNNER_TEMP/pon-reproduce.log" | tee ../FORMAL-PON-REPRO-TAIL.txt; exit 1; }
+          tail -100 "$RUNNER_TEMP/pon-reproduce.log" > ../FORMAL-PON-REPRO-TAIL.txt
+          mapfile -t built_src < <(find build_dir -type f -name airoha-xpon-xgpon.c | sort)
+          test "${#built_src[@]}" -gt 0
+          for f in "${built_src[@]}"; do cmp "$native_src" "$f"; sha256sum "$f"; done
+          test -s "$original"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "$original"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/pon-rebuilt" "$original"
+          mapfile -t rebuilt_mod < <(find "$RUNNER_TEMP/pon-rebuilt" -type f -name airoha-xpon.ko)
+          test "${#rebuilt_mod[@]}" = 1
+          sha256sum "${rebuilt_mod[0]}" "$module" | tee -a ../FORMAL-PON-REPRO-SHA.txt
+          cmp "${rebuilt_mod[0]}" "$module"
+          echo 'PASS rebuilt source, signed APK and original FIT module byte-identical'
+          restore_original
+          trap - EXIT
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/restored-apks-sha.txt"
+          cmp "$RUNNER_TEMP/original-apks-sha.txt" "$RUNNER_TEMP/restored-apks-sha.txt"
+          sha256sum -c ../FORMAL-PON-REPRO-SHA.txt
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'single-package-reproduction' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          echo "::group::Independent gate index"
+          (
+          set -Eeuo pipefail
           grep -Fx 'CONFIG_USE_APK=y' .config
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
           make package/index
           test -n "$(find bin -type f -name packages.adb -print -quit)"
+          )
+          rc=$?
+          printf '%s rc=%s\n' 'index' "$rc" | tee -a ../FORMAL-OPENONU-GATES.txt
+          if [ "$rc" -ne 0 ]; then failed=1; fi
+          echo "::endgroup::"
+          set -e
+          test "$failed" = 0
           printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon and Bootstrap embedded; Vantage/OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
       - name: Preserve final audit records on failure (no flashable image)
@@ -401,6 +526,10 @@ jobs:
             FORMAL-IMAGE-PACKAGES.txt
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
+            FORMAL-OPENONU-GATES.txt
+            FORMAL-PON-REPRO-SHA.txt
+            FORMAL-PON-PARAM-RELOCS.txt
+            FORMAL-PON-REPRO-TAIL.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -416,7 +545,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-WEB.txt release/build-info/
+          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-GATES.txt FORMAL-PON-REPRO-SHA.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
