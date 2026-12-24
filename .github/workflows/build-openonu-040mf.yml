@@ -1,9 +1,9 @@
 # Independent OpenONU stable LTS candidate; no PonWrt ABI mixing, no automatic release or flashing.
-name: OpenONU 040MF 6.18.66 native candidate · jrccp · PON & LuCI feature gates
+name: openonu-btf-npu · 040MF 6.18.66 · jrccp
 
 on:
   push:
-    branches: [040mf-openonu-lts-20261224]
+    branches: [040mf-openonu-lts-btf-npu-20261225]
     paths: ['.github/workflows/build-openonu-040mf.yml', 'feeds-openonu.conf', 'configs/**', 'packages/**', 'scripts/**']
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ on:
         default: '202612111518'
 
 concurrency:
-  group: openonu-040mf-${{ github.ref }}
+  group: openonu-btf-npu-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -34,12 +34,13 @@ env:
 
 jobs:
   stage1:
+    if: github.ref == 'refs/heads/040mf-openonu-lts-btf-npu-20261225'
     name: 第 1 段：准备 + 编译
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     outputs:
       done: ${{ steps.make.outputs.done }}
-      tree_key: openonu-040mf-tree-${{ github.run_id }}-s1
+      tree_key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
     steps:
       - name: 检出本仓库
         uses: actions/checkout@v4
@@ -127,6 +128,8 @@ jobs:
           USB_SCU_MODE_FIX
           git diff --check
           git diff -- target/linux/airoha/patches-6.18/257-02-v7.5-clk-en7523-Add-support-for-selecting-the-Serdes-port.patch
+          python3 ../scripts/test-openonu-btf-gate.py
+          python3 ../scripts/prepare-openonu-btf-rebuild.py .
 
       - name: 恢复下载缓存（只取不存：存的话会把同一次运行的编译进度挤出缓存）
         uses: actions/cache/restore@v4
@@ -181,6 +184,7 @@ jobs:
           cd ..
           # The native OpenWrt AGH recipe lacks the explicit opt-in used by the other line.
           python3 scripts/prepare-openonu-agh.py openwrt
+          python3 scripts/prepare-openonu-update-safety.py openwrt
           # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
           chmod 755 openwrt/package/wood/honk/files/honk.init \
                     openwrt/package/wood/luci-lib-daeuniverse/root/usr/libexec/daeuniverse-pkg
@@ -276,6 +280,7 @@ jobs:
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
         run: |
           cd openwrt
+          python3 ../scripts/prepare-openonu-geodata.py .
           cat configs/xg040gmf.config configs/common.config ../configs/040gmf-dae.config > .config
           # Remove competing bundled theme/proxy and services not requested in the parity profile.
           python3 ../scripts/select-openonu-native-config.py .config
@@ -301,7 +306,7 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          APP_CORE='kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
           APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-app-ddns-go ddns-go'
           APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater luci-theme-openonu xray-core xray-tproxy tailscale dae-geoip dae-geosite'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
@@ -323,7 +328,9 @@ jobs:
           done
           for pkg in $USB_WIFI_CORE; do printf 'CONFIG_PACKAGE_%s=y\n' "$pkg" >> .config; done
           for pkg in $USB_WIFI_EXTRA; do printf 'CONFIG_PACKAGE_%s=m\n' "$pkg" >> .config; done
+          python3 ../scripts/prepare-openonu-btf-rebuild.py --configure .config
           make defconfig
+          python3 ../scripts/prepare-openonu-btf-rebuild.py --check-config .config
           # Exact gates with complete diagnostics (do not stop at the first missing package).
           bad=0
           for pkg in $USB_WIFI_CORE $APP_CORE; do
@@ -386,7 +393,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-config-failure
+          name: openonu-btf-npu-config-failure-${{ github.run_attempt }}
           if-no-files-found: ignore
           path: |
             FORMAL-DEFCONFIG.txt
@@ -485,7 +492,7 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
-          key: openonu-040mf-tree-${{ github.run_id }}-s1
+          key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
 
   stage2:
     name: 第 2 段：接着编译
@@ -495,7 +502,7 @@ jobs:
     timeout-minutes: 355
     outputs:
       done: ${{ steps.make.outputs.done }}
-      tree_key: openonu-040mf-tree-${{ github.run_id }}-s2
+      tree_key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
     steps:
       - name: 检出本仓库（要用 scripts/）
         uses: actions/checkout@v4
@@ -603,7 +610,7 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
-          key: openonu-040mf-tree-${{ github.run_id }}-s2
+          key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
 
   stage3:
     name: 第 3 段：编完、瘦身、自检、上传
@@ -743,6 +750,8 @@ jobs:
           cfg=(build_dir/target-*/linux-airoha_an7583/linux-*/.config)
           test "${#cfg[@]}" -eq 1
           grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF_MODULES=y' "${cfg[0]}"
+          ! grep -Fx 'CONFIG_MODULE_ALLOW_BTF_MISMATCH=y' "${cfg[0]}"
           readelf -SW "${cfg[0]%/.config}/vmlinux" > ../CORE-ELF-SECTIONS.txt
           # Inspect the actual patched kernel source, not just the patch file.
           scu="${cfg[0]%/.config}/drivers/clk/clk-en7523.c"
@@ -773,6 +782,38 @@ jobs:
           grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
           unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
           root="$RUNNER_TEMP/040-rootfs"
+          # Concrete runtime-file gate, in addition to installed package metadata.
+          for module in nf_conntrack tcp_bbr nf_nat nf_flow_table nf_flow_table_inet nft_ct nft_nat nft_chain_nat nft_flow_offload usbip-core usbip-host vhci-hcd mt7601u rt2800usb ath9k_htc mt76x0u mt76x2u mt7921u rtl8xxxu rtw88_8812au rtw88_8821au rtw88_8822bu rtw88_8822cu; do
+            found="$(find "$root/lib/modules" -type f -name "$module.ko" -print)"
+            test "$(printf '%s\n' "$found" | grep -c .)" -eq 1
+            sha256sum "$found" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
+          done
+          for f in an7583_npu_rv32.bin an7583_npu_data.bin; do
+            test -s "$root/lib/firmware/airoha/$f"
+            sha256sum "$root/lib/firmware/airoha/$f" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
+          done
+          for f in www/luci-static/resources/view/airoha_npu/status.js usr/libexec/rpcd/luci.airoha_npu usr/share/luci/menu.d/luci-app-airoha-npu.json usr/share/rpcd/acl.d/luci-app-airoha-npu.json usr/share/luci-app-daede/update-pkg.sh usr/share/luci-app-daede/update-geo.sh usr/share/luci-app-daede/refresh-index.sh usr/libexec/daeuniverse-pkg www/luci-static/resources/daeuniverse/service.js; do
+            test -s "$root/$f"
+            sha256sum "$root/$f" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
+          done
+          for f in usr/share/luci-app-daede/update-pkg.sh usr/share/luci-app-daede/update-geo.sh usr/share/luci-app-daede/refresh-index.sh usr/libexec/daeuniverse-pkg; do sh -n "$root/$f"; done
+          node --check "$root/www/luci-static/resources/daeuniverse/service.js"
+          grep -F "OpenONU online update refused: APK simulation failed" "$root/usr/share/luci-app-daede/update-pkg.sh"
+          grep -F "OpenONU online update refused: APK simulation failed" "$root/usr/libexec/daeuniverse-pkg"
+          grep -F 'Check for updates' "$root/www/luci-static/resources/daeuniverse/service.js"
+          test -s "$root/etc/capabilities/adguardhome.json"
+          test -s "$root/etc/config/adguardhome"
+          grep -F 'option config_file' "$root/etc/config/adguardhome"
+          grep -F 'option work_dir' "$root/etc/config/adguardhome"
+          printf '%s  %s\n' 10938a3f3602cafb71258429ae42a87fca3165258ce38b03f3624e0641ce2d9f "$root/usr/bin/honk-core" | sha256sum -c
+          LC_ALL=C readelf -h "$root/usr/bin/honk-core" | grep -E 'Machine:[[:space:]]*AArch64'
+          sha256sum "$root/usr/bin/honk-core" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
+          # Rebuild expected geosite from exact native and pinned supplement; preserve all native categories.
+          python3 ../scripts/merge-openonu-geosite.py merge --native dl/dlc.dat.20261108011013 --supplement offline-geo/geosite.dat --output "$RUNNER_TEMP/openonu-expected-geosite.dat" > ../FORMAL-OPENONU-GEODATA.txt
+          cmp "$RUNNER_TEMP/openonu-expected-geosite.dat" "$root/usr/share/v2ray/geosite.dat"
+          cmp dl/geoip.dat.202611080027 "$root/usr/share/v2ray/geoip.dat"
+          python3 ../scripts/merge-openonu-geosite.py audit --native "$root/usr/share/v2ray/geosite.dat" --geoip "$root/usr/share/v2ray/geoip.dat" >> ../FORMAL-OPENONU-GEODATA.txt
+          printf '%s\n' 'PASS final FIT GeoSite native+GFW, full native GeoIP retained' >> ../FORMAL-OPENONU-GEODATA.txt
           grep -F 'option xgpon_stock_bwmap' "$root/etc/config/pon"
           for svc in dae honk adguardhome usbipd mwan3 usbip-control-gateway usbip-control-watchdog; do test -x "$root/etc/init.d/$svc"; done
           for svc in appfilter daed; do test ! -e "$root/etc/init.d/$svc"; done
@@ -997,6 +1038,13 @@ jobs:
           # Every produced APK has a build-key signature; target modules must match image kernel ABI.
           find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
           test -s ../FORMAL-APK-VERIFY.txt
+          mapfile -t geo_apks < <(find bin -type f -name 'v2ray-geosite-20261108011013-r2*.apk' | sort)
+          test "${#geo_apks[@]}" = 1
+          mkdir -p "$RUNNER_TEMP/openonu-signed-geosite"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${geo_apks[0]}"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/openonu-signed-geosite" "${geo_apks[0]}"
+          cmp "$root/usr/share/v2ray/geosite.dat" "$RUNNER_TEMP/openonu-signed-geosite/usr/share/v2ray/geosite.dat"
+          sha256sum "${geo_apks[0]}" >> ../FORMAL-OPENONU-GEODATA.txt
           kernel_abi="$(awk '$1=="kernel"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
           test -n "$kernel_abi"
           printf '%s\n' "$kernel_abi" > ../FORMAL-KERNEL-ABI.txt
@@ -1048,6 +1096,12 @@ jobs:
           grep -Fx 'CONFIG_USE_APK=y' .config
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
           make package/index
+          kernel_dir="${cfg[0]%/.config}"
+          test -s "$kernel_dir/.jrccp-openonu-base-btf.sha256"
+          fit_kernel_index="$(awk '/^[[:space:]]*Image [0-9]+ \(kernel[-@]/ {print $2}' ../CORE-FIT.txt)"
+          test "$(printf '%s\n' "$fit_kernel_index" | grep -cE '^[0-9]+$')" = 1
+          dumpimage -T flat_dt -p "$fit_kernel_index" -o "$RUNNER_TEMP/openonu-final-kernel.gz" "${images[0]}"
+          python3 ../scripts/openonu-btf-gate.py release --vmlinux "$kernel_dir/vmlinux" --witness "$kernel_dir/.jrccp-openonu-base-btf.sha256" --fit-kernel-gzip "$RUNNER_TEMP/openonu-final-kernel.gz" --rootfs "$root" --build-dir build_dir --apk "$apk" --apk-dir bin 2>&1 | tee ../FORMAL-OPENONU-BTF.txt
           test -n "$(find bin -type f -name packages.adb -print -quit)"
           printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
@@ -1055,7 +1109,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: 040gmf-formal-audit-failure
+          name: openonu-btf-npu-audit-failure-${{ github.run_attempt }}
           path: |
             CORE-FIT.txt
             CORE-ELF-SECTIONS.txt
@@ -1065,6 +1119,9 @@ jobs:
             FORMAL-USBIP-V4.txt
             FORMAL-LUCI-THEMES.txt
             FORMAL-OPENONU-WEB.txt
+            FORMAL-OPENONU-BTF.txt
+            FORMAL-OPENONU-GEODATA.txt
+            FORMAL-OPENONU-RUNTIME-ASSETS.txt
             FORMAL-IMAGE-PACKAGES.txt
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
@@ -1083,7 +1140,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-WEB.txt release/build-info/
+          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -1099,7 +1156,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-040mf-lts-candidate-full-and-offline-apk
+          name: openonu-btf-npu-candidate-full-and-offline-apk
           path: release/
           if-no-files-found: error
           retention-days: 7
@@ -1108,7 +1165,7 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-040mf-lts-candidate-firmware
+          name: openonu-btf-npu-candidate-firmware
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -1116,7 +1173,7 @@ jobs:
       - name: 单独上传同批离线 APK
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-040mf-lts-candidate-optional-apk
+          name: openonu-btf-npu-candidate-optional-apk
           path: release/apk/
           if-no-files-found: error
           retention-days: 7
