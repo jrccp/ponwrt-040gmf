@@ -301,8 +301,8 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug'
-          APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn luci-app-ddns-go ddns-go'
+          APP_CORE='honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-app-ddns-go ddns-go'
           APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater luci-theme-openonu xray-core xray-tproxy tailscale dae-geoip dae-geosite'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
@@ -717,10 +717,10 @@ jobs:
           for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
-          for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+          for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy; do
             if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
             test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
@@ -823,7 +823,42 @@ jobs:
           grep -F 'build by jrccp' "$root/etc/banner"
           test -s "$root/www/luci-static/argon/css/cascade.css"
           test -s "$root/www/luci-static/bootstrap/cascade.css"
-          for theme in argon bootstrap; do
+          test -s "$root/www/luci-static/vantage/vantage.css"
+          test -s "$root/www/luci-static/vantage/login.js"
+          test -s "$root/usr/share/ucode/luci/template/themes/vantage/header.ut"
+          test -s "$root/etc/config/vantage_theme"
+          test -s "$root/etc/config/vantage"
+          test -s "$root/usr/share/rpcd/ucode/luci.vantage"
+          test -s "$root/usr/share/rpcd/acl.d/luci-theme-vantage.json"
+          test -s "$root/usr/share/rpcd/acl.d/luci-app-vantage.json"
+          grep -F '"admin/dashboard"' "$root/usr/share/luci/menu.d/zz-luci-app-vantage.json"
+          test -s "$root/www/luci-static/resources/view/vantage/overview.js"
+          node --check "$root/www/luci-static/resources/view/vantage/overview.js"
+          node --check "$root/www/luci-static/vantage/login.js"
+          # Exercise the installed recovery script against the actual extracted asset directories.
+          validity="$root/etc/uci-defaults/31_luci-theme-validity"
+          test -s "$validity"
+          python3 - "$root" "$validity" <<'THEME_RETAIN'
+          from pathlib import Path
+          import subprocess,sys,os
+          root,script=map(Path,sys.argv[1:])
+          shell=script.read_text().replace('/www',str(root.resolve()/'www'))
+          mock="""uci() {
+            case "$1 $2 $3" in
+              "-q get luci.main.mediaurlbase") printf '%s\\n' "$SELECTED" ;;
+              "set luci.main.mediaurlbase=/luci-static/argon ") echo SET_ARGON ;;
+              "commit luci ") echo COMMIT ;;
+              *) return 1 ;;
+            esac
+          }
+          """
+          for choice in ('argon','bootstrap','vantage','nonexistent',''):
+              selected='/luci-static/'+choice if choice else ''
+              p=subprocess.run(['sh','-c',mock+shell],env={**os.environ,'SELECTED':selected},text=True,capture_output=True,check=True)
+              assert p.stdout==('SET_ARGON\\nCOMMIT\\n'.replace('\\n','\n') if choice in ('nonexistent','') else ''),(choice,p.stdout,p.stderr)
+              print('PASS retained theme selection',selected or '(empty)')
+          THEME_RETAIN
+          for theme in argon bootstrap vantage; do
             for tpl in sysauth footer; do
               test -s "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut"
               grep -aF 'build by jrccp' "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut" >/dev/null
@@ -841,6 +876,10 @@ jobs:
           for tpl in sysauth footer; do
             "$ucode_host" -T, -s -cno-interp,dynlink=luci.core,dynlink=fs,dynlink=uci,dynlink=luci.argon-branding,dynlink=ubus,dynlink=digest,dynlink=log,dynlink=nl80211,dynlink=resolv,dynlink=rtnl,dynlink=uloop -o "$RUNNER_TEMP/argon-$tpl.uc" "$root/usr/share/ucode/luci/template/themes/argon/$tpl.ut"
             test -s "$RUNNER_TEMP/argon-$tpl.uc"
+          done
+          for tpl in header sysauth footer; do
+            "$ucode_host" -T, -s -cno-interp,dynlink=luci.core,dynlink=fs,dynlink=uci,dynlink=ubus,dynlink=digest,dynlink=log,dynlink=nl80211,dynlink=resolv,dynlink=rtnl,dynlink=uloop -o "$RUNNER_TEMP/vantage-$tpl.uc" "$root/usr/share/ucode/luci/template/themes/vantage/$tpl.ut"
+            test -s "$RUNNER_TEMP/vantage-$tpl.uc"
           done
 
           python3 - "$root" <<'JSON_GATE'
@@ -860,15 +899,72 @@ jobs:
           apk="$PWD/staging_dir/host/bin/apk"
           test -x "$apk"
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
-          for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
           # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
           python3 ../scripts/audit-openonu-040-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-OPENONU-WEB.txt
           module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
           test "$(printf '%s\n' "$module" | grep -c .)" = 1
-          strings "$module" | grep -F 'Restore stock XG-PON BWmap check baseline'
-          strings "$module" | grep -F 'xgpon_stock_bwmap'
-          sha256sum "$module" >> ../FORMAL-OPENONU-WEB.txt
+          # Source is locked; AUTOREMOVE intentionally discards the compiled copy. Reproduce it separately.
+          test "$(git rev-parse HEAD)" = "$OPENONU_COMMIT"
+          native_src=package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
+          git show "$OPENONU_COMMIT:$native_src" > "$RUNNER_TEMP/native-xgpon.c"
+          cmp "$native_src" "$RUNNER_TEMP/native-xgpon.c"
+          grep -Fx 'CONFIG_AUTOREMOVE=y' .config
+          grep -F '$(PKG_BUILD_DIR)/.autoremove' include/package.mk
+          find build_dir -path '*/airoha-xpon/.autoremove' -print | tee -a ../FORMAL-OPENONU-WEB.txt
+          test -n "$(find build_dir -path '*/airoha-xpon/.autoremove' -print -quit)"
+          python3 ../scripts/preflight-openonu-native.py "$PWD" >> ../FORMAL-OPENONU-WEB.txt
+          grep -F 'MODULE_INFO_STRIP(parm, #_parm ":" desc)' "${cfg[0]%/.config}/include/linux/moduleparam.h"
+          grep -F 'Restore stock XG-PON BWmap check baseline' "$native_src"
+          python3 - "$native_src" <<'PON_NATIVE_BRANCH'
+          from pathlib import Path
+          import sys,re
+          s=Path(sys.argv[1]).read_text()
+          assert re.search(r'if\s*\(xgpon_stock_bwmap\s*>\s*0\s*\|\|\s*\(xgpon_stock_bwmap\s*<\s*0\s*&&\s*of_device_is_compatible\(xpon->dev->of_node,\s*"airoha,an7583-xpon-mac"\)\)\)\s*airoha_xgpon_write\(xpon,\s*AIROHA_XGPON_DBG_BWM_CHK_CTRL,\s*AIROHA_XGPON_BWM_CHK_CTRL_STOCK\);',s)
+          print('PASS exact upstream AN7583 auto BWmap activation branch')
+          PON_NATIVE_BRANCH
+          if grep -Fx 'CONFIG_MODULE_STRIPPED=y' "${cfg[0]}"; then
+            echo 'Kernel deliberately strips MODULE_PARM_DESC; require real ELF parameter structure instead' | tee -a ../FORMAL-OPENONU-WEB.txt
+          else
+            strings "$module" | grep -F 'Restore stock XG-PON BWmap check baseline'
+          fi
+          readelf -SW "$module" >> ../FORMAL-OPENONU-WEB.txt
+          readelf -p .modinfo "$module" | tee -a ../FORMAL-OPENONU-WEB.txt
+          readelf -rW "$module" | sed -n '/Relocation section .*\.rela__param/,/^$/p' > ../FORMAL-PON-PARAM-RELOCS.txt
+          python3 - "$module" <<'PON_PARAM_ELF' | tee -a ../FORMAL-OPENONU-WEB.txt
+          import sys,struct
+          from elftools.elf.elffile import ELFFile
+          with open(sys.argv[1],'rb') as f:
+              e=ELFFile(f)
+              assert e.elfclass==64 and e.little_endian and e['e_machine']=='EM_AARCH64' and e['e_type']=='ET_REL'
+              p=e.get_section_by_name('__param')
+              r=e.get_section_by_name('.rela__param')
+              assert p is not None and r is not None
+              symtab=e.get_section(r['sh_link'])
+              def resolve(rel):
+                  sym=symtab.get_symbol(rel['r_info_sym'])
+                  sh=sym['st_shndx']
+                  if not isinstance(sh,int):
+                      return sym.name,None
+                  sec=e.get_section(sh)
+                  return sym.name,sec.data()[sym['st_value']+rel['r_addend']:]
+              rels={rel['r_offset']:rel for rel in r.iter_relocations()}
+              found=[]
+              for off,rel in rels.items():
+                  _,data=resolve(rel)
+                  if data is None or data.split(bytes([0]),1)[0]!=b'xgpon_stock_bwmap':
+                      continue
+                  # kernel_param name/owner/ops/perm/level/flags/arg on AArch64.
+                  ops,_=resolve(rels[off+16]); assert ops=='param_ops_int',ops
+                  assert struct.unpack_from('<H',p.data(),off+24)[0]==0o644
+                  _,arg=resolve(rels[off+32])
+                  assert arg is not None and struct.unpack_from('<i',arg)[0]==-1
+                  found.append(off)
+              assert len(found)==1,found
+              print('PASS actual ELF __param xgpon_stock_bwmap int 0644 default=-1')
+          PON_PARAM_ELF
+          sha256sum "$module" package/pon/airoha-xpon/src/airoha-xpon-xgpon.c >> ../FORMAL-OPENONU-WEB.txt
           for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
             awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           done
@@ -884,14 +980,15 @@ jobs:
           awk '$1=="kernel" && $2 ~ /^6\.18\.66/{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           sha256sum -c OPENONU-NATIVE-UPGRADE.txt
           awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
-          grep -E '^luci-(theme-argon|theme-bootstrap|i18n-argon-config-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
-          # Vantage is built and signed but intentionally stays a same-build optional APK.
+          grep -E '^luci-(theme-argon|theme-bootstrap|theme-vantage|app-vantage|i18n-argon-config-zh-cn|i18n-vantage-theme-zh-cn|i18n-vantage-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
+          # Vantage is embedded; verify all four actual installed packages and signed same-build payloads.
           # Verify exact selected versions and actual packaged paths from APK metadata.
           for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
             mapfile -t found < <(find bin -type f -name "$pkg-1.4.1-r1*.apk" | sort)
             test "${#found[@]}" = 1
             "$apk" --keys-dir "$root/etc/apk/keys" --no-network adbdump "${found[0]}" > "$RUNNER_TEMP/$pkg.adbdump"
             grep -F '1.4.1-r1' "$RUNNER_TEMP/$pkg.adbdump"
+            awk -v p="$pkg" '$1==p && $2=="1.4.1-r1"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
             sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
           done
           grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
@@ -912,11 +1009,47 @@ jobs:
               out=subprocess.check_output([apk,'--keys-dir',root+'/etc/apk/keys','--no-network','adbdump',str(path)],text=True)
               assert ('kernel='+abi) in out,(path,abi)
           KMOD_ABI_GATE
+          # Reproduce only this one package; restore original signed APK even on failure.
+          native_src=package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
+          mapfile -t original_apks < <(find bin -type f -name 'kmod-airoha-xpon-[0-9]*.apk' | sort)
+          test "${#original_apks[@]}" = 1
+          original="${original_apks[0]}"
+          mkdir -p "$RUNNER_TEMP/pon-original" "$RUNNER_TEMP/pon-rebuilt"
+          cp -a "$original" "$RUNNER_TEMP/pon-original.apk"
+          sha256sum "$original" "$module" "${images[0]}" .config > ../FORMAL-PON-REPRO-SHA.txt
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/original-apks-sha.txt"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "$original"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/pon-original" "$original"
+          mapfile -t orig_mod < <(find "$RUNNER_TEMP/pon-original" -type f -name airoha-xpon.ko)
+          test "${#orig_mod[@]}" = 1
+          cmp "$module" "${orig_mod[0]}"
+          echo 'PASS original signed APK module is byte-identical to extracted FIT module'
+          restore_original() { mkdir -p "$(dirname "$original")"; cp -a "$RUNNER_TEMP/pon-original.apk" "$original"; }
+          trap restore_original EXIT
+          make package/pon/airoha-xpon/clean V=s
+          make package/pon/airoha-xpon/compile CONFIG_AUTOREMOVE= V=s > "$RUNNER_TEMP/pon-reproduce.log" 2>&1 || { tail -100 "$RUNNER_TEMP/pon-reproduce.log" | tee ../FORMAL-PON-REPRO-TAIL.txt; exit 1; }
+          tail -100 "$RUNNER_TEMP/pon-reproduce.log" > ../FORMAL-PON-REPRO-TAIL.txt
+          mapfile -t built_src < <(find build_dir -type f -name airoha-xpon-xgpon.c | sort)
+          test "${#built_src[@]}" -gt 0
+          for f in "${built_src[@]}"; do cmp "$native_src" "$f"; sha256sum "$f"; done
+          test -s "$original"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "$original"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/pon-rebuilt" "$original"
+          mapfile -t rebuilt_mod < <(find "$RUNNER_TEMP/pon-rebuilt" -type f -name airoha-xpon.ko)
+          test "${#rebuilt_mod[@]}" = 1
+          sha256sum "${rebuilt_mod[0]}" "$module" | tee -a ../FORMAL-PON-REPRO-SHA.txt
+          cmp "${rebuilt_mod[0]}" "$module"
+          echo 'PASS rebuilt source, signed APK and original FIT module byte-identical'
+          restore_original
+          trap - EXIT
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/restored-apks-sha.txt"
+          cmp "$RUNNER_TEMP/original-apks-sha.txt" "$RUNNER_TEMP/restored-apks-sha.txt"
+          sha256sum -c ../FORMAL-PON-REPRO-SHA.txt
           grep -Fx 'CONFIG_USE_APK=y' .config
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
           make package/index
           test -n "$(find bin -type f -name packages.adb -print -quit)"
-          printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon and Bootstrap embedded; Vantage/OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
+          printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
       - name: Preserve final audit records on failure (no flashable image)
         if: failure()
