@@ -129,6 +129,9 @@ jobs:
           git diff --check
           git diff -- target/linux/airoha/patches-6.18/257-02-v7.5-clk-en7523-Add-support-for-selecting-the-Serdes-port.patch
           python3 ../scripts/test-openonu-btf-gate.py
+          grep -Fx 'static bool xgpon_rx_overrun_recovery = true;' package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
+          grep -Fx 'module_param(xgpon_rx_overrun_recovery, bool, 0644);' package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
+          python3 ../scripts/test-audit-openonu-040-native.py
           python3 ../scripts/prepare-openonu-btf-rebuild.py .
 
       - name: 恢复下载缓存（只取不存：存的话会把同一次运行的编译进度挤出缓存）
@@ -1102,6 +1105,12 @@ jobs:
           test "$(printf '%s\n' "$fit_kernel_index" | grep -cE '^[0-9]+$')" = 1
           dumpimage -T flat_dt -p "$fit_kernel_index" -o "$RUNNER_TEMP/openonu-final-kernel.gz" "${images[0]}"
           python3 ../scripts/openonu-btf-gate.py release --vmlinux "$kernel_dir/vmlinux" --witness "$kernel_dir/.jrccp-openonu-base-btf.sha256" --fit-kernel-gzip "$RUNNER_TEMP/openonu-final-kernel.gz" --rootfs "$root" --build-dir build_dir --apk "$apk" --apk-dir bin 2>&1 | tee ../FORMAL-OPENONU-BTF.txt
+          # Native upstream supplement: compare actual hardware/kernel, policy, and rootfs values.
+          fit_dtb_index="$(awk '/^[[:space:]]*Image [0-9]+ \\(fdt[-@]/ {print $2}' ../CORE-FIT.txt)"
+          test "$(printf '%s\n' "$fit_dtb_index" | grep -cE '^[0-9]+$')" = 1
+          dumpimage -T flat_dt -p "$fit_dtb_index" -o "$RUNNER_TEMP/openonu-final-board.dtb" "${images[0]}"
+          cp "${cfg[0]}" ../FORMAL-OPENONU-KERNEL.config
+          python3 ../scripts/audit-openonu-040-native.py --rootfs "$root" --manifest ../FORMAL-IMAGE-PACKAGES.txt --kernel-config ../FORMAL-OPENONU-KERNEL.config --dtb "$RUNNER_TEMP/openonu-final-board.dtb" | tee ../FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
           test -n "$(find bin -type f -name packages.adb -print -quit)"
           printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
@@ -1122,6 +1131,8 @@ jobs:
             FORMAL-OPENONU-BTF.txt
             FORMAL-OPENONU-GEODATA.txt
             FORMAL-OPENONU-RUNTIME-ASSETS.txt
+            FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
+            FORMAL-OPENONU-KERNEL.config
             FORMAL-IMAGE-PACKAGES.txt
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
@@ -1140,7 +1151,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt release/build-info/
+          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo

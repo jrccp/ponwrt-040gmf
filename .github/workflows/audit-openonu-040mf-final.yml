@@ -1,0 +1,98 @@
+name: OpenONU completed candidate - supplementary upstream audit (no compile)
+on:
+  push:
+    branches: [040mf-openonu-lts-btf-npu-20261225]
+    paths: ['docs/openonu-audit-request.json']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact completed OpenONU build request
+        id: req
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          run="$(jq -er '.run_id | numbers' docs/openonu-audit-request.json)"
+          attempt="$(jq -er '.attempt | numbers' docs/openonu-audit-request.json)"
+          sha="$(jq -er '.head_sha | strings | select(test("^[0-9a-f]{40}$"))' docs/openonu-audit-request.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > requested-build.json
+          jq -e --arg sha "$sha" --argjson attempt "$attempt" '.head_branch=="040mf-openonu-lts-btf-npu-20261225" and .head_sha==$sha and .run_attempt==$attempt and .status=="completed" and .conclusion=="success" and (.path|startswith(".github/workflows/build-openonu-040mf.yml"))' requested-build.json
+          printf 'run=%s\nattempt=%s\n' "$run" "$attempt" >> "$GITHUB_OUTPUT"
+      - name: Prepare offline inspection tools and space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends u-boot-tools squashfs-tools device-tree-compiler
+          df -h /
+      - name: Recover exact run-attempt kernel witness cache (no compiling)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: openonu-btf-npu-tree-${{ steps.req.outputs.run }}-${{ steps.req.outputs.attempt }}-s2
+          restore-keys: |
+            openonu-btf-npu-tree-${{ steps.req.outputs.run }}-${{ steps.req.outputs.attempt }}-s1
+          fail-on-cache-miss: true
+      - name: Download exact completed build's published candidate artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: openonu-btf-npu-candidate-full-and-offline-apk
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.req.outputs.run }}
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify actual FIT and match recovered kernel image and configuration
+        run: |
+          set -Eeuo pipefail
+          shopt -s nullglob
+          images=(candidate/firmware/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
+          test "${#images[@]}" -eq 1
+          (cd candidate/firmware && sha256sum -c SHA256SUMS.txt)
+          (cd candidate/apk && sha256sum -c SHA256SUMS.txt)
+          image="${images[0]}"
+          test "$(stat -c %s "$image")" -le $((60*1024*1024))
+          mkimage -l "$image" | tee supplemental-fit.txt
+          grep -F 'nokia_xg-040g-mf-ubi' supplemental-fit.txt
+          extract() {
+            local kind="$1" output="$2" index
+            index="$(awk -v kind="$kind" '$1=="Image" && $3 ~ ("^\\("kind"[-@]"){print $2}' supplemental-fit.txt)"
+            test "$(printf '%s\n' "$index" | grep -cE '^[0-9]+$')" = 1
+            dumpimage -T flat_dt -p "$index" -o "$output" "$image"
+          }
+          extract rootfs "$RUNNER_TEMP/rootfs.squashfs"
+          extract kernel "$RUNNER_TEMP/kernel.gz"
+          extract fdt "$RUNNER_TEMP/board.dtb"
+          gzip -dc "$RUNNER_TEMP/kernel.gz" > "$RUNNER_TEMP/Image"
+          cfg=(openwrt/build_dir/target-*/linux-airoha_an7583/linux-*/.config)
+          test "${#cfg[@]}" -eq 1
+          cache_image="${cfg[0]%/.config}/arch/arm64/boot/Image"
+          test -s "$cache_image"
+          cmp "$cache_image" "$RUNNER_TEMP/Image"
+          sha256sum "$cache_image" "$RUNNER_TEMP/Image" "${cfg[0]}" > supplemental-kernel-witness.txt
+          cp "${cfg[0]}" supplemental-kernel.config
+          unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/rootfs" "$RUNNER_TEMP/rootfs.squashfs" dev/console
+          python3 scripts/audit-openonu-040-native.py --rootfs "$RUNNER_TEMP/rootfs" --manifest candidate/build-info/FORMAL-IMAGE-PACKAGES.txt --kernel-config supplemental-kernel.config --dtb "$RUNNER_TEMP/board.dtb" | tee supplemental-audit.txt
+      - name: Save audit evidence (never publish or flash firmware here)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-upstream-supplement-audit
+          path: |
+            requested-build.json
+            supplemental-fit.txt
+            supplemental-kernel-witness.txt
+            supplemental-kernel.config
+            supplemental-audit.txt
+          if-no-files-found: ignore
+          retention-days: 7
