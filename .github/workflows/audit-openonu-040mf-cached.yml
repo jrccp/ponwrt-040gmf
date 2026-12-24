@@ -1,0 +1,455 @@
+# Exact cache from successful build stage of 51464438380; no change to firmware source.
+name: OpenONU 040MF exact cached final audit · native BWmap ELF check
+on:
+  push:
+    branches: [040mf-openonu-lts-20261224]
+    paths: ['.github/workflows/audit-openonu-040mf-cached.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+env:
+  OPENONU_REPO: https://github.com/OpenONU/OpenONU.git
+  OPENONU_COMMIT: 3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9   # OpenONU stable 6.18.66 / native 7.4-rc6 branch choice
+  STOCK2UBI_URL: https://github.com/pbs05/an758x-stock2ubi/releases/download/v0.1.14/an758x-stock2ubi
+  STOCK2UBI_SHA256: a4e08ab8df5c0f12e314b885ab2280b19cd702fe0d371e8fe5fb20b466334f41
+  UBOOT_BASE: https://github.com/pbs05/uboot-an758x/releases/download/v2026.07-4
+  UBOOT_PRELOADER_SHA256: aa26a6cde89d6f091514d0f4732a02d8549219b43de4150d7cf77cebe97f26e2
+  UBOOT_FIP_SHA256: f9516ac66d899ddffcf0392a614e60274f407aa4cb8aec5dc7b2ae8be9cfc5c4
+
+jobs:
+  cached-audit:
+    name: Re-audit exact OpenONU second-round cache; unchanged source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 清理磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/share/chromium /usr/lib/jvm \
+                      /opt/az /opt/microsoft /opt/google /usr/local/lib/node_modules \
+                      /usr/share/miniconda /usr/local/share/vcpkg /usr/local/julia* || true
+          free -h
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖（上游 OpenONU build-firmware.yml 的清单）
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm dwarves libdw-dev libgnutls28-dev uuid-dev ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
+            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+          # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
+          clang --version | head -n1
+          llvm-strip --version | head -n1
+
+      - name: 取出上一段的编译进度
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt
+            !openwrt/dl
+            !openwrt/tmp/go-build
+            !openwrt/logs
+            geodata-sha256.txt
+          key: openonu-040mf-tree-51464438380-s1
+          fail-on-cache-miss: true
+
+      - name: 看一下取出来的目录
+        run: |
+          du -sh openwrt 2>/dev/null || true
+          ls openwrt/bin/targets/airoha/an7583 2>/dev/null | head || true
+          df -h /
+
+      - name: 取回源码包（编译进度里不含 dl 目录）
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: openonu-040mf-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          restore-keys: |
+            openonu-040mf-dl-
+
+      - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
+        run: |
+          cd openwrt
+          mkdir -p dl
+          # 下载缓存里的 Go 模块缓存（dl/go-mod-cache）已被以前版本的清理命令删坏（缺小 .go 文件），清掉让 Go 重新下载
+          chmod -R u+w dl/go-mod-cache 2>/dev/null || true
+          rm -rf dl/go-mod-cache
+          make download -j8 || make download -j1 V=s
+          find dl -maxdepth 1 -type f -size -1024c -delete
+          find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
+          du -sh dl
+
+      - name: 编译（第 3 段：编完）
+        run: |
+          cd openwrt
+          set +e
+          make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != 0 ]; then
+            sh ../scripts/show-failed.sh ../make-output.txt
+            exit 1
+          fi
+
+      - name: 核心 UBI 审计与同批离线包验收
+        run: |
+          set -Eeuo pipefail
+          trap 'rc=$?; echo "::error::Final image gate line ${LINENO}, exit ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
+          cd openwrt
+          shopt -s nullglob
+          out=bin/targets/airoha/an7583
+          images=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
+          test "${#images[@]}" -eq 1
+          # Verify the actual sysupgrade FIT, not merely its file name.
+          staging_dir/host/bin/mkimage -l "${images[0]}" > ../CORE-FIT.txt
+          grep -F 'nokia_xg-040g-mf-ubi' ../CORE-FIT.txt
+          if grep -Ei 'fiberhome_hg(5380|5580)a|airoha_an7583-evb-multievb' ../CORE-FIT.txt; then exit 1; fi
+          size="$(stat -c %s "${images[0]}")"
+          test "$size" -gt 0
+          test "$size" -le $((60 * 1024 * 1024))
+          manifests=("$out"/*.manifest)
+          test "${#manifests[@]}" -eq 1
+          for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+          done
+          for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          for pkg in daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            test -z "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          # Actual final rootfs manifest and all optional APKs must match.
+          for pkg in wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware; do
+            awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
+            printf 'CORE %s\n' "$pkg" >> ../CORE-USB-WIFI.txt
+          done
+          for pkg in kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate; do
+            if awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"; then exit 1; fi
+            apk_file="$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+            test -s "$apk_file"
+            printf 'OPTIONAL %s ' "$pkg" >> ../CORE-USB-WIFI.txt
+            sha256sum "$apk_file" >> ../CORE-USB-WIFI.txt
+          done
+          cfg=(build_dir/target-*/linux-airoha_an7583/linux-*/.config)
+          test "${#cfg[@]}" -eq 1
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "${cfg[0]}"
+          readelf -SW "${cfg[0]%/.config}/vmlinux" > ../CORE-ELF-SECTIONS.txt
+          # Inspect the actual patched kernel source, not just the patch file.
+          scu="${cfg[0]%/.config}/drivers/clk/clk-en7523.c"
+          phy="${cfg[0]%/.config}/drivers/phy/airoha/phy-an7583-usb.c"
+          test -f "$scu" && test -f "$phy"
+          python3 - "$scu" "$phy" <<'USB_SCU_AUDIT'
+          import sys
+          from pathlib import Path
+          s,p=(Path(x).read_text() for x in sys.argv[1:])
+          for a,b in [('AIROHA_SCU_SERDES_USB1','AIROHA_SCU_SERDES_USB2'),('AIROHA_SCU_SERDES_USB2','default:')]:
+              start=s.index('case '+a+':',s.index('static int en7581_serdes_phy_set_mode'))
+              end=s.index(('case '+b+':') if b!='default:' else b,start+1)
+              span=s[start:end]
+              assert all(x in span for x in ('PHY_MODE_USB_HOST','PHY_MODE_USB_OTG','PHY_MODE_USB_DEVICE_SS'))
+              print(span)
+          assert 'case PHY_MODE_USB_HOST:' in p
+          USB_SCU_AUDIT
+          sha256sum "$scu" "$phy" > ../CORE-USB-SERDES.txt
+          grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
+          grep -Fx 'CONFIG_NET_NS=y' "${cfg[0]}"
+          grep -Fx 'CONFIG_NAMESPACES=y' "${cfg[0]}"
+          # Extract the actual FIT filesystem payload, never substitute a staging target.
+          fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
+          test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
+          dumpimage -T flat_dt -p "$fit_rootfs_index" -o "$RUNNER_TEMP/040-rootfs.squashfs" "${images[0]}"
+          # Verify the device node in the image without trying to mknod it on the runner.
+          unsquashfs -lls "$RUNNER_TEMP/040-rootfs.squashfs" dev/console > "$RUNNER_TEMP/040-console.txt"
+          grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
+          unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
+          root="$RUNNER_TEMP/040-rootfs"
+          grep -F 'option xgpon_stock_bwmap' "$root/etc/config/pon"
+          for svc in dae honk adguardhome usbipd mwan3 usbip-control-gateway usbip-control-watchdog; do test -x "$root/etc/init.d/$svc"; done
+          for svc in appfilter daed; do test ! -e "$root/etc/init.d/$svc"; done
+          for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/sbin/usbip-gateway usr/libexec/rpcd/usbip-control usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/jrccp.multidial usr/libexec/jrccp-proxy-exclusive; do test -x "$root/$f"; done
+          for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
+          for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          # Verify the final embedded executable is exactly the pinned upstream payload.
+          agh="dl/AdGuardHome_linux_arm64-v1.0.3.tar.gz"
+          printf '%s  %s\n' 87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45 "$agh" | sha256sum -c
+          install -d "$RUNNER_TEMP/agh-final-reference"
+          tar --strip-components=2 -xzf "$agh" -C "$RUNNER_TEMP/agh-final-reference"
+          cmp "$RUNNER_TEMP/agh-final-reference/AdGuardHome" "$root/usr/bin/AdGuardHome"
+          LC_ALL=C readelf -h "$root/usr/bin/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
+          sha256sum "$root/usr/bin/AdGuardHome" > ../FORMAL-ADGUARDHOME.txt
+          grep -F "option active_backend 'dae'" "$root/etc/config/daede"
+          grep -F "option enable '0'" "$root/etc/config/usbipd"
+          grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
+          grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
+          grep -F "option port '3240'" "$root/etc/config/usbipd"
+          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' -o -name 'S*usbip-control-gateway' -o -name 'S*usbip-control-watchdog' -o -name 'S*mwan3' \) -print -quit)"
+          grep -F 'tcp dport 3240 jump usbip_control_v4_grants' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3240 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F 'tcp dport 3241 drop' "$root/etc/nftables.d/90-usbip-control.nft"
+          grep -F '0bda:8179' "$root/usr/libexec/usbip-control/server.sh"
+          grep -F 'return 1' "$root/etc/init.d/usbipd"
+          grep -F 'option mmx_mask' "$root/etc/config/mwan3"
+          test "$(grep -cF "option enabled '0'" "$root/etc/config/mwan3")" = 8
+          if grep -F "option enabled '1'" "$root/etc/config/mwan3"; then exit 1; fi
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/mwan3"
+          grep -F '/var/run/jrccp-mwan3.active' "$root/etc/init.d/mwan3"
+          for hook in 15-mwan3 16-mwan3-user; do grep -Fx '[ -f /var/run/jrccp-mwan3.active ] || exit 0' "$root/etc/hotplug.d/iface/$hook"; done
+          test ! -e "$root/var/run/jrccp-mwan3.active"
+          grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/honk"
+          LC_ALL=C readelf -h "$root/usr/sbin/usbip-gateway" | grep -E 'Machine:[[:space:]]*AArch64'
+          if strings "$root/usr/sbin/usbip-gateway" | grep -- '--namespace-test'; then exit 1; fi
+          for f in usr/libexec/usbip-control/server.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft; do
+            cmp "package/wood/luci-app-usbip-control/root/$f" "$root/$f"
+          done
+          cmp package/wood/luci-app-usbip-control/htdocs/luci-static/resources/view/usbip-control.js "$root/www/luci-static/resources/view/usbip-control.js"
+          sha256sum "$root/usr/sbin/usbip-gateway" "$root/usr/libexec/rpcd/usbip-control" "$root/www/luci-static/resources/view/usbip-control.js" > ../FORMAL-USBIP-V4.txt
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/dae"
+          grep -F '/usr/bin/util-linux-flock' "$root/etc/init.d/honk"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/dae"
+          grep -F 'jrccp-proxy-core.lock' "$root/etc/init.d/honk"
+          # Verify the actual FIT filesystem, not just staged theme sources.
+          grep -F "option mediaurlbase '/luci-static/argon'" "$root/etc/config/luci"
+          grep -F 'build by jrccp' "$root/etc/banner"
+          test -s "$root/www/luci-static/argon/css/cascade.css"
+          test -s "$root/www/luci-static/bootstrap/cascade.css"
+          for theme in argon bootstrap; do
+            for tpl in sysauth footer; do
+              test -s "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut"
+              grep -aF 'build by jrccp' "$root/usr/share/ucode/luci/template/themes/$theme/$tpl.ut" >/dev/null
+            done
+          done
+          test -s "$root/usr/lib/lua/luci/i18n/argon-config.zh-cn.lmo"
+          # Argon deliberately ships source templates for ABI compatibility.
+          # Parse the actual embedded templates using the build's ucode host
+          # compiler, without executing router login/ubus calls in the runner.
+          ucode_host=
+          for f in staging_dir/hostpkg/bin/ucode staging_dir/host/bin/ucode; do
+            if [ -x "$f" ]; then ucode_host="$f"; break; fi
+          done
+          test -x "$ucode_host"
+          for tpl in sysauth footer; do
+            "$ucode_host" -T, -s -cno-interp,dynlink=luci.core,dynlink=fs,dynlink=uci,dynlink=luci.argon-branding,dynlink=ubus,dynlink=digest,dynlink=log,dynlink=nl80211,dynlink=resolv,dynlink=rtnl,dynlink=uloop -o "$RUNNER_TEMP/argon-$tpl.uc" "$root/usr/share/ucode/luci/template/themes/argon/$tpl.ut"
+            test -s "$RUNNER_TEMP/argon-$tpl.uc"
+          done
+
+          python3 - "$root" <<'JSON_GATE'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for name in ('luci-app-usbip-control','luci-app-daede','luci-app-honk','luci-app-jrccp-multidial'):
+              for base in ('usr/share/luci/menu.d','usr/share/rpcd/acl.d'):
+                  p=root/base/(name+'.json')
+                  data=json.loads(p.read_text()); assert isinstance(data,dict) and data,p
+          JSON_GATE
+          node --check "$root/www/luci-static/resources/view/usbip-control.js"
+          for f in "$root"/www/luci-static/resources/view/daede/*.js; do node --check "$f"; done
+          sh -n "$root/usr/libexec/rpcd/usbip-control"
+          mkdir -p ../release/apk/repo-keys
+          cp "$root"/etc/apk/keys/* ../release/apk/repo-keys/
+          apk="$PWD/staging_dir/host/bin/apk"
+          test -x "$apk"
+          "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
+          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
+          # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
+          python3 ../scripts/audit-openonu-040-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-OPENONU-WEB.txt
+          module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
+          test "$(printf '%s\n' "$module" | grep -c .)" = 1
+          # Source is locked and the actual built copy must be byte-identical.
+          test "$(git rev-parse HEAD)" = "$OPENONU_COMMIT"
+          native_src=package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
+          git show "$OPENONU_COMMIT:$native_src" > "$RUNNER_TEMP/native-xgpon.c"
+          cmp "$native_src" "$RUNNER_TEMP/native-xgpon.c"
+          mapfile -t built_src < <(find build_dir -type f -name airoha-xpon-xgpon.c | sort)
+          test "${#built_src[@]}" -gt 0
+          for f in "${built_src[@]}"; do cmp "$native_src" "$f"; done
+          python3 ../scripts/preflight-openonu-native.py "$PWD" >> ../FORMAL-OPENONU-WEB.txt
+          grep -F 'MODULE_INFO_STRIP(parm, #_parm ":" desc)' "${cfg[0]%/.config}/include/linux/moduleparam.h"
+          grep -F 'Restore stock XG-PON BWmap check baseline' "$native_src"
+          python3 - "$native_src" <<'PON_NATIVE_BRANCH'
+          from pathlib import Path
+          import sys,re
+          s=Path(sys.argv[1]).read_text()
+          assert re.search(r'if\s*\(xgpon_stock_bwmap\s*>\s*0\s*\|\|\s*\(xgpon_stock_bwmap\s*<\s*0\s*&&\s*of_device_is_compatible\(xpon->dev->of_node,\s*"airoha,an7583-xpon-mac"\)\)\)\s*airoha_xgpon_write\(xpon,\s*AIROHA_XGPON_DBG_BWM_CHK_CTRL,\s*AIROHA_XGPON_BWM_CHK_CTRL_STOCK\);',s)
+          print('PASS exact upstream AN7583 auto BWmap activation branch')
+          PON_NATIVE_BRANCH
+          if grep -Fx 'CONFIG_MODULE_STRIPPED=y' "${cfg[0]}"; then
+            echo 'Kernel deliberately strips MODULE_PARM_DESC; require real ELF parameter structure instead' | tee -a ../FORMAL-OPENONU-WEB.txt
+          else
+            strings "$module" | grep -F 'Restore stock XG-PON BWmap check baseline'
+          fi
+          readelf -SW "$module" >> ../FORMAL-OPENONU-WEB.txt
+          readelf -p .modinfo "$module" | tee -a ../FORMAL-OPENONU-WEB.txt
+          python3 - "$module" <<'PON_PARAM_ELF' | tee -a ../FORMAL-OPENONU-WEB.txt
+          import sys,struct
+          from elftools.elf.elffile import ELFFile
+          with open(sys.argv[1],'rb') as f:
+              e=ELFFile(f)
+              assert e.elfclass==64 and e.little_endian and e['e_machine']=='EM_AARCH64' and e['e_type']=='ET_REL'
+              p=e.get_section_by_name('__param')
+              r=e.get_section_by_name('.rela__param')
+              assert p is not None and r is not None
+              symtab=e.get_section(r['sh_link'])
+              def resolve(rel):
+                  sym=symtab.get_symbol(rel['r_info_sym'])
+                  sh=sym['st_shndx']
+                  if not isinstance(sh,int):
+                      return sym.name,None
+                  sec=e.get_section(sh)
+                  return sym.name,sec.data()[sym['st_value']+rel['r_addend']:]
+              rels={rel['r_offset']:rel for rel in r.iter_relocations()}
+              found=[]
+              for off,rel in rels.items():
+                  _,data=resolve(rel)
+                  if data is None or data.split(bytes([0]),1)[0]!=b'xgpon_stock_bwmap':
+                      continue
+                  # kernel_param name/owner/ops/perm/level/flags/arg on AArch64.
+                  ops,_=resolve(rels[off+16]); assert ops=='param_ops_int',ops
+                  assert struct.unpack_from('<H',p.data(),off+24)[0]==0o644
+                  _,arg=resolve(rels[off+32])
+                  assert arg is not None and struct.unpack_from('<i',arg)[0]==-1
+                  found.append(off)
+              assert len(found)==1,found
+              print('PASS actual ELF __param xgpon_stock_bwmap int 0644 default=-1')
+          PON_PARAM_ELF
+          sha256sum "$module" "$native_src" >> ../FORMAL-OPENONU-WEB.txt
+          for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
+            awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          done
+          for pkg in luci-app-ddns-go ddns-go kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
+            test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
+          done
+          mkdir -p "$RUNNER_TEMP/multi-final/tests" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial"
+          cp ../packages/luci-app-jrccp-multidial/tests/test_view.js "$RUNNER_TEMP/multi-final/tests/"
+          cp "$root/www/luci-static/resources/view/jrccp-multidial/index.js" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial/"
+          node "$RUNNER_TEMP/multi-final/tests/test_view.js" >> ../FORMAL-OPENONU-WEB.txt
+          node ../packages/luci-app-usbip-control/tests/test-view.js "$root/www/luci-static/resources/view/usbip-control.js" >> ../FORMAL-OPENONU-WEB.txt
+          # Keep native OpenONU core package versions, record actual installed versions independently.
+          awk '$1=="kernel" && $2 ~ /^6\.18\.66/{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          sha256sum -c OPENONU-NATIVE-UPGRADE.txt
+          awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          grep -E '^luci-(theme-argon|theme-bootstrap|i18n-argon-config-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
+          # Vantage is built and signed but intentionally stays a same-build optional APK.
+          # Verify exact selected versions and actual packaged paths from APK metadata.
+          for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+            mapfile -t found < <(find bin -type f -name "$pkg-1.4.1-r1*.apk" | sort)
+            test "${#found[@]}" = 1
+            "$apk" --keys-dir "$root/etc/apk/keys" --no-network adbdump "${found[0]}" > "$RUNNER_TEMP/$pkg.adbdump"
+            grep -F '1.4.1-r1' "$RUNNER_TEMP/$pkg.adbdump"
+            sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
+          done
+          grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          grep -F 'footer.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          grep -F 'vantage.css' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          # Every produced APK has a build-key signature; target modules must match image kernel ABI.
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
+          test -s ../FORMAL-APK-VERIFY.txt
+          kernel_abi="$(awk '$1=="kernel"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
+          test -n "$kernel_abi"
+          printf '%s\n' "$kernel_abi" > ../FORMAL-KERNEL-ABI.txt
+          python3 - "$root" "$apk" "$kernel_abi" <<'KMOD_ABI_GATE'
+          import pathlib,subprocess,sys
+          root,apk,abi=sys.argv[1:]
+          modules=list(pathlib.Path('bin/targets/airoha/an7583/packages').glob('kmod-*.apk'))
+          assert modules, 'No same-build module APKs'
+          for path in modules:
+              out=subprocess.check_output([apk,'--keys-dir',root+'/etc/apk/keys','--no-network','adbdump',str(path)],text=True)
+              assert ('kernel='+abi) in out,(path,abi)
+          KMOD_ABI_GATE
+          grep -Fx 'CONFIG_USE_APK=y' .config
+          grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
+          make package/index
+          test -n "$(find bin -type f -name packages.adb -print -quit)"
+          printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon and Bootstrap embedded; Vantage/OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
+
+      - name: Preserve final audit records on failure (no flashable image)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 040gmf-formal-audit-failure
+          path: |
+            CORE-FIT.txt
+            CORE-ELF-SECTIONS.txt
+            CORE-USB-SERDES.txt
+            CORE-USB-WIFI.txt
+            FORMAL-ADGUARDHOME.txt
+            FORMAL-USBIP-V4.txt
+            FORMAL-LUCI-THEMES.txt
+            FORMAL-OPENONU-WEB.txt
+            FORMAL-IMAGE-PACKAGES.txt
+            FORMAL-APK-VERIFY.txt
+            FORMAL-KERNEL-ABI.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 汇总产物
+        run: |
+          OUT=openwrt/bin/targets/airoha/an7583
+          mkdir -p release/firmware release/apk release/build-info
+          # 只要刷机用的 sysupgrade.itb。不放：initramfs 恢复镜像（刷机用不到，私有仓库 artifact 空间小）；
+          # PonWrt 自己的 -ubi-preloader.bin / -ubi-bl31-uboot.fip（主线 U-Boot，不带网页恢复，刷机用 flash-tools/ 里的）
+          find "$OUT" -maxdepth 1 -type f -name '*nokia_xg-040g-mf-ubi*sysupgrade.itb' -exec cp {} release/firmware/ \;
+          (cd release/firmware && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
+          cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
+          cp openwrt/.config release/build-info/build.config
+          cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
+          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-WEB.txt release/build-info/
+          # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
+          (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
+          mkdir -p release/apk/geo
+          cp openwrt/offline-geo/*.dat release/apk/geo/
+          printf '%s\n' 'Same build only. Preserve the directory structure; use the supplied repository indexes and public keys. Download only the groups you need to install.' > release/apk/README.txt
+          (cd release/apk && find . -type f -not -name SHA256SUMS.txt -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt)
+          test -s release/apk/SHA256SUMS.txt
+          # daed 源码包放在 kenzok8 的一个滚动发布里，旧文件可能被删 → 留一份
+          mkdir -p release/source-backup
+          cp openwrt/dl/dae-src-*.tar.gz release/source-backup/ 2>/dev/null || true
+          find release -type f | sort
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-040mf-lts-candidate-full-and-offline-apk
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+      # 只要刷机文件时下这个（约 50 MB）：sysupgrade.itb + SHA256SUMS.txt
+      - name: 单独上传刷机文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-040mf-lts-candidate-firmware
+          path: release/firmware/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 单独上传同批离线 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-040mf-lts-candidate-optional-apk
+          path: release/apk/
+          if-no-files-found: error
+          retention-days: 7
