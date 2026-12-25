@@ -119,10 +119,12 @@ case "$1" in
  *) exit 2;;
 esac
 ''')
+    executable(fixture/'dae','#!/bin/sh\nexit 0\n')
+    executable(fixture/'honk-core','#!/bin/sh\nexit 0\n')
     shell=SH.read_text()
     paths={'HELPER':fixture/'helper','UBUS':fixture/'ubus','UCI':fixture/'uci',
            'FLOCK':Path('/usr/bin/flock'),'TIMEOUT':fixture/'timeout',
-           'OPLOCK':fixture/'op.lock','INITDIR':init,'NS':fixture/'ns',
+           'OPLOCK':fixture/'op.lock','INITDIR':init,'BINDIR':fixture,'NS':fixture/'ns',
            'LINK':fixture/'link','MWAN':fixture/'mwan','OFFLOAD':fixture/'offload','POLICY':fixture/'policy'}
     import re
     for n,v in paths.items():
@@ -148,6 +150,14 @@ esac
     x=rpc_call('stop_dae')
     check(x['ok'] and x['state']['ready'] and calls()==['stop:dae'],'normal stop clears only DAE and marks ready')
     check(x['state']['dae_autostart']=='yes' and x['state']['dae_permit']=='yes','permit/autostart preserved and visible')
+    setup(**{'dae.count':0,'dae.reg':'no'})
+    (fixture/'honk-core').unlink(); (init/'honk').rename(init/'honk.disabled')
+    x=rpc_call('status')
+    check(x['honk_installed']=='no' and x['dae_installed']=='yes' and x['ready'],'absent optional Honk accurately identified; safe readiness preserved')
+    x=rpc_call('force_honk')
+    check(not x['ok'] and x['code']=='not_installed' and calls()==[],'absent Honk not invoked')
+    (init/'honk.disabled').rename(init/'honk')
+    executable(fixture/'honk-core','#!/bin/sh\nexit 0\n')
     setup(stop_mode='orphan',**{'honk.count':1,'honk.reg':'yes','lock':'busy'})
     x=rpc_call('stop_dae')
     check(not x['ok'] and x['code']=='force_required' and calls()==['stop:dae'],'normal stop does not signal orphan')

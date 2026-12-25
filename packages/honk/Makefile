@@ -72,8 +72,16 @@ endef
 define Package/honk/postinst
 #!/bin/sh
 [ -z "$${IPKG_INSTROOT}" ] || exit 0
+# default_postinst executes before this hook, so undo its automatic rc.d link.
+# A fresh install stays disabled; an upgrade preserves explicit permission,
+# but the init script refuses all package-operation starts.
+if [ "$${PKG_UPGRADE:-0}" != 1 ]; then
+	uci -q set honk.config.enabled=0 || exit 1
+	uci commit honk || exit 1
+fi
 case "$$(uci -q get honk.config.enabled)" in
-1|on|true|yes|enabled) /etc/init.d/honk restart ;;
+1|on|true|yes|enabled) : ;;
+*) /etc/init.d/honk disable || exit 1 ;;
 esac
 exit 0
 endef

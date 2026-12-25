@@ -72,6 +72,16 @@ replace('package/wood/honk/files/honk.uci-defaults','\t/etc/init.d/honk enable',
         1|on|true|yes|enabled) /etc/init.d/honk enable ;;
         *) /etc/init.d/honk disable ;;
     esac''')
+# Optional Honk install/upgrade must never start the daemon through default_postinst.
+# OpenWrt APK exports pkgname before enabling/starting every packaged init.
+replace('package/wood/honk/files/honk.init',
+        '\tif [ "$pkgname" = "$CONF" ]; then\n\t\tstart_at_boot || return 1\n\tfi',
+        '\tif [ "$pkgname" = "$CONF" ]; then\n\t\tlogger -t honk "package operation: explicit manual start required"\n\t\treturn 0\n\tfi')
+# Force initial install off even if a retained UCI config says enabled; this
+# changes only the runtime permission, never proxy subscriptions/routing files.
+replace('package/wood/honk/files/honk.uci-defaults',
+        "\t# An option already set is the user's choice, also one that sysupgrade kept\n",
+        '\tif [ "$pkgname" = honk ] && [ "${PKG_UPGRADE:-0}" != 1 ]; then\n\t\tuci -q set honk.config.enabled=0 || return 1\n\t\tuci commit honk || return 1\n\tfi\n\t# An option already set is the user\'s choice, also one that sysupgrade kept\n')
 # Assert exact dependency selection/version and no changes to protected PON/USB code.
 assert 'PKG_VERSION:=2026.12.15' in (root/(daede+'dae/Makefile')).read_text()
 assert 'PKG_VERSION:=1.18.0' in (root/(daede+'luci-app-daede/Makefile')).read_text()

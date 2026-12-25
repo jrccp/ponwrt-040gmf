@@ -15,7 +15,7 @@ var codes = {
     process_unknown:'无法确认进程状态，已停止操作',
     process_remaining:'核心仍未退出，不能安全切换',
     signal_failed:'无法通过 pidfd 安全发送信号，未使用不安全的 PID 回退',
-    component_missing:'必要组件缺失', lock_failed:'无法建立控制锁', busy:'已有操作正在执行',
+    not_installed:'该代理核心尚未安装；如需要，请安装同批签名 APK', component_missing:'必要组件缺失', lock_failed:'无法建立控制锁', busy:'已有操作正在执行',
     invalid_method:'不支持的操作', offload_missing:'硬件加速恢复组件缺失',
     restore_not_ready:'仍未满足安全切换条件，未恢复硬件加速', restored:'已恢复原防火墙加速策略，请实测 NPU 卸载',
     restore_failed:'恢复失败，未确认防火墙策略生效，请检查系统日志', restore_unverified:'恢复后状态变化或保护标记仍存在，未确认恢复',
@@ -30,11 +30,11 @@ return view.extend({
         var summary=E('div'), rows=E('tbody'), message=E('p',{'aria-live':'polite'});
         function draw(s) {
             current=s||{};
-            var data=[['DAE（Daede 管理）',current.dae_count,current.dae_registered,current.dae_permit,current.dae_autostart],
-                      ['Honk',current.honk_count,current.honk_registered,current.honk_permit,current.honk_autostart]];
+            var data=[['DAE（Daede 管理）',current.dae_installed,current.dae_count,current.dae_registered,current.dae_permit,current.dae_autostart],
+                      ['Honk',current.honk_installed,current.honk_count,current.honk_registered,current.honk_permit,current.honk_autostart]];
             dom.content(rows,data.map(function(r){
-                return E('tr',{'class':'tr'},[E('td',{'class':'td'},r[0]),E('td',{'class':'td'},count(r[1])),
-                    E('td',{'class':'td'},yn(r[2])), E('td',{'class':'td'},yn(r[3])),E('td',{'class':'td'},yn(r[4]))]);
+                return E('tr',{'class':'tr'},[E('td',{'class':'td'},r[0]),E('td',{'class':'td'},r[1]==='yes'?'已安装':r[1]==='no'?'未安装（同批APK可选）':'未知'),E('td',{'class':'td'},count(r[2])),
+                    E('td',{'class':'td'},yn(r[3])), E('td',{'class':'td'},yn(r[4])),E('td',{'class':'td'},yn(r[5]))]);
             }));
             var lock=current.corelock==='free'?'空闲':current.corelock==='busy'?'占用':'未知';
             var residue=current.residue===true?'发现 daens/dae0 残留':current.residue===false?'未发现已知残留':'未知';
@@ -47,9 +47,9 @@ return view.extend({
             ]);
             ['dae','honk'].forEach(function(n){
                 var c=current[n+'_count'], r=current[n+'_registered'];
-                buttons['stop_'+n].disabled=busy||!allowed||!(typeof c==='number'&&c>=0&&(c>0||r==='yes'));
+                buttons['stop_'+n].disabled=busy||!allowed||current[n+'_installed']==='no'||!(typeof c==='number'&&c>=0&&(c>0||r==='yes'));
                 // Force repeats normal stop and may delete only this target from procd.
-                buttons['force_'+n].disabled=busy||!allowed||!(typeof c==='number'&&c>=0&&(c>0||r==='yes')&&(r==='yes'||r==='no'));
+                buttons['force_'+n].disabled=busy||!allowed||current[n+'_installed']==='no'||!(typeof c==='number'&&c>=0&&(c>0||r==='yes')&&(r==='yes'||r==='no'));
             });
             buttons.restore_offload.disabled=busy||!allowed||current.ready!==true||current.offload_policy!=='blocked'||current.offload_helper!==true;
         }
@@ -71,7 +71,7 @@ return view.extend({
         });
         buttons.restore_offload=E('button',{'type':'button','class':'cbi-button cbi-button-apply','click':function(){return action('restore_offload');}},'恢复直连硬件加速');
         var table=E('table',{'class':'table'},[
-            E('thead',{},E('tr',{'class':'tr table-titles'},['代理核心','实际进程数','procd 注册','运行许可','开机自启'].map(function(t){return E('th',{'class':'th'},t);}))),rows]);
+            E('thead',{},E('tr',{'class':'tr table-titles'},['代理核心','安装状态','实际进程数','procd 注册','运行许可','开机自启'].map(function(t){return E('th',{'class':'th'},t);}))),rows]);
         var out=E('div',{'class':'cbi-map'},[
             E('h2',{},'代理核心切换'),E('p',{},'DAE 与 Honk 共用 eBPF 转发资源和核心锁，不能同时运行。本页只停止指定核心，不改 DNS、路由、防火墙或对方服务。'),
             E('p',{},'运行许可和自启配置保持原值，重启或触发配置重载可能再次启动；长期切换时请到原服务页面关闭其自启。'),

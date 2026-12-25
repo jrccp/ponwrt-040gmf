@@ -8,7 +8,7 @@ status() {
 case "$1" in
  status|"") status ;;
  dae|honk|off)
-    echo "Use the separate Daede/Honk LuCI service controls: stop the active engine before starting the other."
+    echo "Use the proxy switch page to stop the active engine. Daede is built in; import a valid DAE configuration before manually enabling it. Install the same-build signed Honk APKs only when you need that alternative."
     echo "This helper does not modify UCI, existing DNS or shared eBPF state."
     exit 1 ;;
  *) echo "Usage: dae-switch status"; exit 1 ;;

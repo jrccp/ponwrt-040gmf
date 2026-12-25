@@ -6,12 +6,21 @@ def qemu(binary,*args):return ['qemu-aarch64','-L',str(root),str(root/binary),*m
 def run(binary,*args):
     r=subprocess.run(qemu(binary,*args),text=True,capture_output=True,timeout=20)
     return r.returncode,r.stdout+r.stderr
-for path,version in [('usr/bin/AdGuardHome','1.0.3'),('usr/bin/dae','2026.12.15'),('usr/bin/honk-core','0.1.0-beta.8'),('usr/bin/ttyd','1.7.7')]:
+for path,version in [('usr/bin/AdGuardHome','1.0.3'),('usr/bin/dae','2026.12.15'),('usr/bin/ttyd','1.7.7')]:
     rc,s=run(path,'--version')
     assert rc==0 and version in s,(path,rc,s[:2000])
     print('PASS actual extracted ARM64 --version',path,version)
 with tempfile.TemporaryDirectory() as t:
     t=pathlib.Path(t)
+    # Synthetic direct-only configuration, no subscriptions/credentials or
+    # network changes. Validate only; never invoke dae run against the host.
+    good=t/'direct.dae'; bad=t/'invalid.dae'
+    good.write_text('global {\n    log_level: info\n}\nrouting {\n    fallback: direct\n}\n')
+    bad.write_text('global { this is deliberately not a valid config\n')
+    for path,ok in ((good,True),(bad,False)):
+        result=subprocess.run(qemu('usr/bin/dae','validate','-c',path),env=dict(os.environ,DAE_LOCATION_ASSET=str(root/'usr/share/v2ray')),text=True,capture_output=True,timeout=30)
+        assert (result.returncode==0)==ok,(path,result.returncode,result.stdout,result.stderr)
+    print('PASS actual DAE validates synthetic direct-only config and rejects malformed config; never starts proxy')
     for label,nft in [('empty',[{'metainfo':{'json_schema_version':1}}]),('full',[{'metainfo':{'json_schema_version':1}},{'flowtable':{'name':'ft','family':'inet'}}])]:
         p=t/(label+'.json');p.write_text(json.dumps({'nftables':nft}))
         rc,s=run('usr/bin/jsonfilter','-i',p,'-e','@.nftables[0].metainfo.json_schema_version')
