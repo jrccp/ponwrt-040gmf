@@ -72,7 +72,7 @@ contains('etc/config/uhttpd','/ubus')
 assert (root/'usr/sbin/dnsmasq').is_file()
 assert (root/'usr/sbin/uhttpd').is_file()
 assert (root/'usr/libexec/airoha-pon-debug').is_file()
-for n in ('usr/bin/iperf3','usr/sbin/ethtool','usr/sbin/tcpdump'):
+for n in ('usr/bin/iperf3','usr/sbin/ethtool','usr/bin/tcpdump'):
     assert (root/n).is_file(),n
 print('PASS clean FIT native LAN/DHCP/DNS/LuCI and diagnostic binaries; actual reset, LAN address, login, DNS, PON, NPU and load test require device')
 print('PASS actual FIT official AGH Chinese, ttyd management-only, proxy stop helper AArch64, AGH alone default-on among DNS/proxies, DAE disabled, Honk absent and signed optional APK default off; live HTTP/DNS/WS/CPU/FOE pending physical device')
