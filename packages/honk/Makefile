@@ -1,11 +1,11 @@
 #
 # by wood 自用：honk（daeuniverse 官方静态 musl 版，不从源码编）
 #
-# 程序：honk 官方发布 v0.1.0-beta.7 的 aarch64 musl「stock-full」包
+# 程序：honk 官方发布 v0.1.0-beta.8 的 aarch64 musl「stock-full」包
 #   stock = 系统分配器（官方说明：小设备内存峰值更低）；full = Clash API + 原生 API + 内置 doona 网页
 #   静态链接，不依赖 libstdc++；下载后按 PKG_HASH 校验
 # 服务脚本、UCI、首启脚本、默认 config.dae：原样取自 daeuniverse/openwrt-packages
-#   提交 2feceaca37f9f54754a95a574a86220f508854ac 的 honk/files/
+#   提交 e28378fe188d5b4edfc1d4be2e5f933df3396789 的 honk/files/
 # 和 daeuniverse 官方包的区别：程序来源（官方发布的静态包 vs 源码编）；不依赖 vmlinux-btf
 #   （本固件内核自带 BTF）、不依赖 libstdcpp（静态链接）
 #
@@ -14,15 +14,15 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=honk
-PKG_VERSION:=0.1.0_beta7
+PKG_VERSION:=0.1.0_beta8
 PKG_RELEASE:=1
 
-HONK_TAG:=v0.1.0-beta.7
+HONK_TAG:=v0.1.0-beta.8
 HONK_ASSET:=honk-core-$(HONK_TAG)-aarch64-unknown-linux-musl-stock-full
 
 PKG_SOURCE:=$(HONK_ASSET).tar.gz
 PKG_SOURCE_URL:=https://github.com/daeuniverse/honk/releases/download/$(HONK_TAG)/
-PKG_HASH:=56edb7a721a843e5f447fbfaaa7c119526bcb247fc982b59d8d3033b1a8b3f03
+PKG_HASH:=909c6fd94bc4b6456638671cc824fe78c40536e3e9a31d7544ecb327abd4b2b8
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(HONK_ASSET)
 
 PKG_LICENSE:=GPL-3.0-only

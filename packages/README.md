@@ -2,7 +2,7 @@
 
 | 目录 | 来源 | 说明 |
 |---|---|---|
-| `honk/` | `Makefile` 自写；`files/` 原样取自 https://github.com/daeuniverse/openwrt-packages 提交 `2feceaca37f9f54754a95a574a86220f508854ac` 的 `honk/files/` | 程序用 honk 官方发布 v0.1.0-beta.7 的 `honk-core-v0.1.0-beta.7-aarch64-unknown-linux-musl-stock-full.tar.gz`（sha256 `56edb7a721a843e5f447fbfaaa7c119526bcb247fc982b59d8d3033b1a8b3f03`，和官方 SHA256SUMS 一致），解开后 `honk-core` 的 sha256 是 `10938a3f3602cafb71258429ae42a87fca3165258ce38b03f3624e0641ce2d9f` |
+| `honk/` | `Makefile` 自写；`files/` 原样取自 https://github.com/daeuniverse/openwrt-packages 提交 `e28378fe188d5b4edfc1d4be2e5f933df3396789` 的 `honk/files/` | 程序用 honk 官方发布 v0.1.0-beta.8 的 `honk-core-v0.1.0-beta.8-aarch64-unknown-linux-musl-stock-full.tar.gz`（sha256 `909c6fd94bc4b6456638671cc824fe78c40536e3e9a31d7544ecb327abd4b2b8`，和官方 SHA256SUMS 一致），解开后 `honk-core` 的 sha256 是 `a8d0bfbb801fc178ba283bcafddf37743fbaae0772ad539c24bef712ee89ad3c` |
 | `luci-app-honk/` | 同一提交拷贝，只在 `Makefile` 里加了固定版本号 `PKG_VERSION:=20261125`（拷到别的源码树里 luci.mk 算不出版本） | LuCI：服务 → honk |
 | `luci-lib-daeuniverse/` | 同上（同样只加了固定版本号） | luci-app-honk 用的公共页面和中文翻译 |
 

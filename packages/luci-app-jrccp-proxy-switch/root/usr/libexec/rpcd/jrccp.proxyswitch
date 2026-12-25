@@ -1,0 +1,146 @@
+#!/bin/sh
+# Fixed method allowlist. No arbitrary shell or user-selected PID/path.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+HELPER=/usr/libexec/jrccp-proxy-stop-helper
+UBUS=/bin/ubus
+UCI=/sbin/uci
+FLOCK=/usr/bin/util-linux-flock
+TIMEOUT=/usr/bin/timeout
+OPLOCK=/var/lock/jrccp-proxy-stop-control.lock
+INITDIR=/etc/init.d
+NS=/var/run/netns/daens
+LINK=/sys/class/net/dae0
+MWAN=/var/run/jrccp-mwan3.active
+OFFLOAD=/usr/libexec/jrccp-proxy-offload
+POLICY=/var/run/jrccp-proxy-policy.active
+
+count() {
+    v="$("$HELPER" count "$1" 2>/dev/null)" || { echo -1; return; }
+    case "$v" in ''|*[!0-9]*) echo -1;; *) echo "$v";; esac
+}
+registered() {
+    v="$("$TIMEOUT" 2 "$UBUS" call service list "{\"name\":\"$1\"}" 2>/dev/null)" || { echo unknown; return; }
+    # procd's exact empty named service response. Any other JSON is fail-closed.
+    v="$(printf '%s' "$v" | tr -d '[:space:]')"
+    case "$v" in '{}' ) echo no;; \{*\} ) echo yes;; *) echo unknown;; esac
+}
+autostart() {
+    if "$INITDIR/$1" enabled >/dev/null 2>&1; then echo yes; else echo no; fi
+}
+permit() {
+    case "$("$UCI" -q get "$1.config.enabled" 2>/dev/null)" in
+        1|on|true|yes|enabled) echo yes;;
+        0|off|false|no|disabled) echo no;;
+        *) echo unknown;;
+    esac
+}
+lockstate() {
+    v="$("$HELPER" lock 2>/dev/null)" || v=unknown
+    case "$v" in free|busy) echo "$v";; *) echo unknown;; esac
+}
+policy_present() { [ -e "$POLICY" ] || [ -L "$POLICY" ]; }
+snapshot() {
+    d="$(count dae)"; h="$(count honk)"; l="$(count daed)"
+    dr="$(registered dae)"; hr="$(registered honk)"
+    lock="$(lockstate)"
+    residue=false; mwan=false; ready=false
+    [ ! -e "$NS" ] && [ ! -e "$LINK" ] || residue=true
+    [ ! -e "$MWAN" ] || mwan=true
+    if [ "$d" = 0 ] && [ "$h" = 0 ] && [ "$l" = 0 ] &&
+       [ "$dr" = no ] && [ "$hr" = no ] && [ "$lock" = free ] &&
+       [ "$residue" = false ] && [ "$mwan" = false ]; then ready=true; fi
+    offload_helper=false; offload_policy=unknown
+    [ ! -x "$OFFLOAD" ] || offload_helper=true
+    if policy_present; then offload_policy=blocked
+    elif [ "$offload_helper" = true ]; then offload_policy=normal; fi
+}
+status() {
+    snapshot
+    printf '{"dae_count":%s,"honk_count":%s,"legacy_count":%s,"dae_registered":"%s","honk_registered":"%s","dae_autostart":"%s","honk_autostart":"%s","dae_permit":"%s","honk_permit":"%s","corelock":"%s","residue":%s,"mwan":%s,"ready":%s,"offload_helper":%s,"offload_policy":"%s"}\n' "$d" "$h" "$l" "$dr" "$hr" "$(autostart dae)" "$(autostart honk)" "$(permit dae)" "$(permit honk)" "$lock" "$residue" "$mwan" "$ready" "$offload_helper" "$offload_policy"
+}
+reply() { printf '{"ok":%s,"code":"%s","state":' "$1" "$2"; status; printf '}\n'; }
+waitgone() {
+    i=0
+    while [ "$i" -lt "$2" ]; do
+        n="$(count "$1")"
+        [ "$n" = 0 ] && return 0
+        [ "$n" = -1 ] && return 2
+        sleep 1
+        i=$((i+1))
+    done
+    [ "$(count "$1")" = 0 ]
+}
+stop_engine() {
+    name="$1"; force="$2"
+    # Prevent two plugin actions from racing; never acquire or delete core lock.
+    [ -x "$FLOCK" ] && [ -x "$HELPER" ] && [ -x "$TIMEOUT" ] && [ -x "$INITDIR/$name" ] || { reply false component_missing; return; }
+    umask 077
+    exec 9>"$OPLOCK" || { reply false lock_failed; return; }
+    "$FLOCK" -n 9 || { reply false busy; return; }
+
+    # Upstream init stops its procd instance and performs its own cleanup.
+    # Timeout/error alone is not a reason to kill: confirm service unregistered.
+    "$TIMEOUT" -k 1 5 "$INITDIR/$name" stop >/dev/null 2>&1 || :
+    r="$(registered "$name")"
+    if [ "$r" = unknown ]; then reply false procd_registered; return; fi
+    if [ "$r" = yes ]; then
+        [ "$force" = yes ] || { reply false force_required; return; }
+        # Fixed name only. Remove target procd registration before forcing a
+        # process; otherwise respawn may immediately recreate it. No other
+        # service is deleted. Do not progress if we cannot prove removal.
+        "$TIMEOUT" 3 "$UBUS" call service delete "{\"name\":\"$name\"}" >/dev/null 2>&1 || :
+        [ "$(registered "$name")" = no ] || { reply false procd_registered; return; }
+    fi
+    waitgone "$name" 2
+    rc=$?
+    if [ "$rc" = 0 ]; then
+        [ "$(registered "$name")" = no ] || { reply false procd_registered; return; }
+        reply true stopped; return
+    fi
+    if [ "$rc" = 2 ]; then reply false process_unknown; return; fi
+    if [ "$force" != yes ]; then reply false force_required; return; fi
+    # Force is separate confirmed action; no numeric PID fallback or killall.
+    [ "$(registered "$name")" = no ] || { reply false procd_registered; return; }
+    "$HELPER" term "$name" >/dev/null 2>&1 || { reply false signal_failed; return; }
+    waitgone "$name" 2
+    rc=$?
+    if [ "$rc" = 2 ]; then reply false process_unknown; return; fi
+    if [ "$rc" != 0 ]; then
+        [ "$(registered "$name")" = no ] || { reply false procd_registered; return; }
+        "$HELPER" kill "$name" >/dev/null 2>&1 || { reply false signal_failed; return; }
+        waitgone "$name" 2 || { reply false process_remaining; return; }
+    fi
+    [ "$(registered "$name")" = no ] || { reply false procd_registered; return; }
+    # Upstream cleanup may remain incomplete after forced termination.
+    # Never delete netns, links, pinned maps or firewall tables blindly here.
+    reply true forced_stopped
+}
+
+restore_offload() {
+    # Separate, explicit RPC; never restore automatically when stopping a proxy.
+    [ -x "$FLOCK" ] && [ -x "$OFFLOAD" ] || { reply false offload_missing; return; }
+    umask 077
+    exec 9>"$OPLOCK" || { reply false lock_failed; return; }
+    "$FLOCK" -n 9 || { reply false busy; return; }
+    snapshot
+    [ "$ready" = true ] || { reply false restore_not_ready; return; }
+    policy_present || { reply true already_normal; return; }
+    # The fixed helper independently rechecks readiness under its own lock and
+    # reloads the normal firewall policy. This plugin never touches nft or UCI.
+    "$OFFLOAD" restore >/dev/null 2>&1 || { reply false restore_failed; return; }
+    snapshot
+    [ "$ready" = true ] && ! policy_present || { reply false restore_unverified; return; }
+    reply true restored
+}
+
+case "$1:$2" in
+list:) printf '%s\n' '{"status":{},"stop_dae":{},"stop_honk":{},"force_dae":{},"force_honk":{},"restore_offload":{}}';;
+call:status) status;;
+call:stop_dae) stop_engine dae no;;
+call:stop_honk) stop_engine honk no;;
+call:force_dae) stop_engine dae yes;;
+call:force_honk) stop_engine honk yes;;
+call:restore_offload) restore_offload;;
+*) printf '%s\n' '{"ok":false,"code":"invalid_method"}';;
+esac
