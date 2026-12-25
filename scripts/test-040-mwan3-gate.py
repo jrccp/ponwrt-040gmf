@@ -22,10 +22,17 @@ with tempfile.TemporaryDirectory() as d:
     for name,code in [('pidof','exit 1'),('iptables','[ -f "$JRCCP_TEST_HOOK" ]'),('ip6tables','exit 1'),('logger','exit 0'),('fake-dae','printf "DAE"')]:
         f=p/name;f.write_text('#!/bin/sh\n'+code+'\n');f.chmod(0o755)
     w=p/'wrapper';actual=(root/'files/usr/libexec/jrccp-proxy-exclusive').read_text()
+    offload='jrccp-proxy-offload block' in actual
+    if offload:
+        h=p/'offload';h.write_text('#!/bin/sh\n[ "$1" = block ] && [ ! -f "$JRCCP_TEST_BLOCK" ]\n');h.chmod(0o755)
+        actual=actual.replace('/usr/libexec/jrccp-proxy-offload',str(h))
     w.write_text(actual.replace('/var/run/jrccp-mwan3.active',str(marker)).replace('/usr/bin/dae',str(p/'fake-dae')))
-    env=dict(os.environ,PATH=str(p)+':'+os.environ['PATH'],JRCCP_TEST_HOOK=str(p/'hook.present'))
+    env=dict(os.environ,PATH=str(p)+':'+os.environ['PATH'],JRCCP_TEST_HOOK=str(p/'hook.present'),JRCCP_TEST_BLOCK=str(p/'offload-fail'))
     def run():return subprocess.run(['sh',w,p/'fake-dae'],env=env,capture_output=True,text=True)
     r=run();assert r.returncode==0 and r.stdout=='DAE'
+    if offload:
+        (p/'offload-fail').touch();r=run();assert r.returncode!=0 and not r.stdout;(p/'offload-fail').unlink()
+        print('PASS final wrapper prevents core exec when runtime offload guard refuses')
     marker.touch();r=run();assert r.returncode!=0 and not r.stdout;marker.unlink()
     (p/'hook.present').touch();r=run();assert r.returncode!=0 and not r.stdout
     print('PASS exact hotplug prefix: disabled no init; active init; stale status dir does not block proxy; active marker or residual nft hook blocks proxy')

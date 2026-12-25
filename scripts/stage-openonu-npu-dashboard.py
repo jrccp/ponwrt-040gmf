@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Read-only NPU summary: pinned OpenONU, LuCI and Vantage 1.4.1.
+
+Adds a lightweight RPC in the existing rchen14b app (no extra package).
+Standard LuCI discovers its new include; Vantage System card gets a 60s
+separate poll. It never reads full PPE entries or calls devmem.
+"""
+from pathlib import Path
+import hashlib
+import json
+import subprocess
+import sys
+
+ROOT=Path(sys.argv[1])
+NPU=ROOT/'package/wood/luci-app-airoha-npu'
+VANTAGE=ROOT/'feeds/vantage/luci-app-vantage'
+STATUS=ROOT/'feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/index.js'
+BACKEND=NPU/'root/usr/libexec/rpcd/luci.airoha_npu'
+ACL=NPU/'root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json'
+VIEW=VANTAGE/'htdocs/luci-static/resources/view/vantage/overview.js'
+INCLUDE=NPU/'htdocs/luci-static/resources/view/status/include/27_airoha_npu.js'
+SUMMARY_ACL=NPU/'root/usr/share/rpcd/acl.d/luci-app-airoha-npu-summary.json'
+
+def exact(path, sha):
+    assert hashlib.sha256(path.read_bytes()).hexdigest()==sha, ('upstream drift',str(path))
+
+def replace(s, old, new):
+    assert s.count(old)==1,('anchor missing or ambiguous',old,s.count(old))
+    return s.replace(old,new,1)
+
+# Actual pinned source bytes, not guesses based on package names.
+exact(BACKEND,'f85db39cebc69eeed1290c2e93ec05476582987d1a25dbb2b7892ddb649f8534')
+exact(ACL,'c0c7ea5d6a7d53322156960f4f0106b586da3777523061ef40f2fefd55f4819c')
+exact(VIEW,'8134d84a3518c0f994592d0c5a2d2036ebaa044a3f1425867f4f8370f0c98c81')
+exact(STATUS,'122819c7075fe3b7de7d056ace7e7e61f13cfe622fec8b89a272a25a6746fb62')
+assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1' in (VANTAGE/'Makefile').read_text()
+assert "fs.list('/www' + L.resource('view/status/include'))" in STATUS.read_text()
+assert not INCLUDE.exists() and not SUMMARY_ACL.exists()
+
+# 941-01 exposes probe-cached fw_version/num_cores, 925 exposes PPE attachment.
+# Check actual pinned 6.18 kernel patches before depending on either ABI.
+patches=ROOT/'target/linux/airoha/patches-6.18'
+exact(patches/'941-01-net-airoha-npu-expose-cached-firmware-info.patch','6999351d5a8423d09d982ed16797379e03bee362d3bc9cc8fd9024a293bafa7a')
+exact(patches/'925-net-airoha-add-PON-PPE-offload-metadata.patch','766eec775bf955c5ef28fb08e7e44c18f579ca4a1b38e8483af41d871ee1e33c')
+
+# New method in existing upstream object. Only counts are returned, never
+# flow tuple/address data. Null means read unavailable; empty readable bind
+# means exactly zero. Driver binding is NOT PPE attachment or utilization.
+SUMMARY_SH=r'''
+# JRCCP dashboard summary: no full table entries, devmem or configuration writes.
+# The firmware version comes from the probe-cached fw_version sysfs ABI.
+get_summary() {
+    local drivers="/sys/bus/platform/drivers"
+    local ppe="/sys/kernel/debug/ppe"
+    local loaded=null attached=null version=null cores=null bound=null
+    local dev first="" found=0 v
+    if [ -d "$drivers" ] && [ -r "$drivers" ]; then
+        loaded=false
+        if [ -d "$drivers/airoha-npu" ]; then
+            if [ -r "$drivers/airoha-npu" ]; then
+                for dev in "$drivers/airoha-npu/"*.npu; do
+                    [ -d "$dev" ] || continue
+                    found=$((found+1))
+                    first="$dev"
+                done
+                [ "$found" -eq 0 ] || loaded=true
+            else
+                loaded=null
+            fi
+        fi
+    fi
+    # Multiple matching platform devices: bound driver is known, identity
+    # ambiguity must not silently yield one arbitrary device's version.
+    if [ "$found" -eq 1 ]; then
+        v="$(cat "$first/fw_version" 2>/dev/null)" || v=""
+        if printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+$' &&
+           [ "$(printf '%s\n' "$v" | wc -l)" -eq 1 ] && [ "${#v}" -le 31 ]; then
+            version="\"$v\""
+        fi
+        v="$(cat "$first/num_cores" 2>/dev/null)" || v=""
+        case "$v" in ''|*[!0-9]*) ;; *)
+            if [ "${#v}" -le 3 ] && [ "$v" -gt 0 ] && [ "$v" -le 256 ]; then
+                cores="$(printf '%s\n' "$v" | awk '{printf "%d", $1}')"
+            fi;;
+        esac
+    fi
+    if [ -r "$ppe/config" ]; then
+        v="$(awk '/^npu_attached:[[:space:]]*[01][[:space:]]*$/ {
+            n++; x=$2
+        } END {if(n==1) print x; else exit 1}' "$ppe/config" 2>/dev/null)" || v=""
+        case "$v" in 1) attached=true;; 0) attached=false;; esac
+    fi
+    if [ -r "$ppe/bind" ]; then
+        # Match the same index+state schema as upstream getPpeEntries(),
+        # but count only BND in the kernel's bound table and discard all
+        # fields. Unexpected nonempty format returns unknown, not fake 0.
+        v="$(awk '
+            /^[0-9a-fA-F]+[[:space:]]+BND([[:space:]]|$)/ {n++; next}
+            /^[[:space:]]*$/ {next}
+            {bad=1}
+            END {if(bad) exit 1; printf "%d", n+0}
+        ' "$ppe/bind" 2>/dev/null)" || v=""
+        case "$v" in ''|*[!0-9]*) ;; *) bound="$v";; esac
+    fi
+    printf '{"npu_loaded":%s,"ppe_npu_attached":%s,"npu_version":%s,"npu_cores":%s,"offload_bound":%s}\n' \
+        "$loaded" "$attached" "$version" "$cores" "$bound"
+}
+
+'''
+s=BACKEND.read_text()
+s=replace(s,'get_status() {\n',SUMMARY_SH+'get_status() {\n')
+s=replace(s,'{"getStatus":{},','{"getSummary":{},"getStatus":{},')
+s=replace(s,'\t\t\tgetStatus)\n','\t\t\tgetSummary)\n\t\t\t\tget_summary\n\t\t\t\t;;\n\t\t\tgetStatus)\n')
+BACKEND.write_text(s); BACKEND.chmod(0o755)
+# Separate read-only group, no existing engine-control or tuning ACL broadened.
+SUMMARY_ACL.write_text(json.dumps({
+  'luci-app-airoha-npu-summary':{
+    'description':'Read only compact NPU/PPE dashboard summary',
+    'read':{'ubus':{'luci.airoha_npu':['getSummary']}}
+  }},indent=2)+'\n')
+
+# Shared display logic copied into the two views by this staging tool so no
+# browser-side dependency on an optional NPU package can break Vantage.
+# Strict type checks prevent undefined/null/string/negative becoming false 0.
+COMMON_JS=r'''
+/* JRCCP_NPU_SUMMARY_BEGIN */
+var callJrccpNpuSummary = rpc.declare({
+    object: 'luci.airoha_npu', method: 'getSummary', reject: true, nobatch: true
+});
+function jrccpNpuRows(s) {
+    s = s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+    var unknown = '未知';
+    function state(v, yes, no) { return v === true ? yes : v === false ? no : unknown; }
+    function positive(v) { return typeof v === 'number' && Number.isSafeInteger(v) && v > 0; }
+    var count = typeof s.offload_bound === 'number' && Number.isSafeInteger(s.offload_bound) && s.offload_bound >= 0
+        ? String(s.offload_bound) : unknown;
+    var version = typeof s.npu_version === 'string' && /^[0-9]+\.[0-9]+$/.test(s.npu_version) && s.npu_version.length <= 31
+        ? s.npu_version : unknown;
+    return [
+        ['NPU 驱动', state(s.npu_loaded, '已绑定', '未绑定')],
+        ['PPE/NPU 接入', state(s.ppe_npu_attached, '已接入', '未接入')],
+        ['BND 流表条目', count],
+        ['NPU 固件版本', version],
+        ['NPU 核数', positive(s.npu_cores) ? String(s.npu_cores) : unknown]
+    ];
+}
+/* JRCCP_NPU_SUMMARY_END */
+'''
+STANDARD_JS=r'''
+'use strict';
+'require baseclass';
+'require rpc';
+''' + COMMON_JS + r'''
+var jrccpNpuLast = null, jrccpNpuAsked = 0, jrccpNpuPending = null;
+return baseclass.extend({
+    title: 'NPU / PPE 硬件卸载',
+    load: function() {
+        var now = Date.now(), age = now - jrccpNpuAsked;
+        if (jrccpNpuPending) return jrccpNpuPending;
+        if (jrccpNpuAsked && age >= 0 && age < 60000) return Promise.resolve(jrccpNpuLast);
+        jrccpNpuAsked = now;
+        jrccpNpuPending = callJrccpNpuSummary().then(function(result) {
+            jrccpNpuLast = result;
+            return result;
+        }).catch(function() {
+            jrccpNpuLast = null;
+            return null;
+        }).finally(function() { jrccpNpuPending = null; });
+        return jrccpNpuPending;
+    },
+    render: function(data) {
+        return E('div', {}, [
+            E('table', {'class':'table'}, jrccpNpuRows(data).map(function(row) {
+                return E('tr', {'class':'tr'}, [
+                    E('td', {'class':'td left','width':'33%'}, [row[0]]),
+                    E('td', {'class':'td left'}, [row[1]])
+                ]);
+            })),
+            E('p', {}, '每 60 秒读取；绑定条目不是 NPU 利用率，也不代表特定连接的实际卸载。')
+        ]);
+    }
+});
+'''
+INCLUDE.parent.mkdir(parents=True,exist_ok=True)
+INCLUDE.write_text(STANDARD_JS.lstrip())
+
+VANTAGE_REFRESH=r'''
+/* JRCCP_NPU_REFRESH_BEGIN */
+function refreshJrccpNpu(node) {
+    if (!node || document.hidden) return Promise.resolve();
+    if (node._jrccpNpuPending) return node._jrccpNpuPending;
+    function show(data) {
+        dom.content(node, jrccpNpuRows(data).map(function(row) {
+            return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]]));
+        }));
+    }
+    node._jrccpNpuPending=callJrccpNpuSummary().then(show).catch(function() {
+        show(null);
+    }).finally(function() { node._jrccpNpuPending=null; });
+    return node._jrccpNpuPending;
+}
+/* JRCCP_NPU_REFRESH_END */
+'''
+s=VIEW.read_text()
+s=replace(s,"var callBoard = rpc.declare({ object: 'system', method: 'board' });",COMMON_JS+VANTAGE_REFRESH+"\nvar callBoard = rpc.declare({ object: 'system', method: 'board' });")
+s=replace(s,"\t\tvar el = this.el;\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });","\t\tvar el = this.el;\n\t\tel.npuSummary = E('dl', {'class':'vt-stats'}, jrccpNpuRows(null).map(function(row) { return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]])); }));\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });")
+needle="\t\t\tE('div', { 'class': 'vt-sys-store' }, [ E('span', { 'class': 'vt-label' }, [ _('Storage') ]), el.storage ]),"
+s=replace(s,needle,"\t\t\tE('div', {'class':'vt-sys-store','title':'每60秒读取。BND条目不是NPU利用率。'}, [E('span', {'class':'vt-label'}, ['NPU / PPE']), el.npuSummary]),\n"+needle)
+needle="\t\tpoll.add(L.bind(this.refresh, this), POLL_S);"
+s=replace(s,needle,needle+"\n\t\t/* Separate slow RPC: neither full poll nor fast CPU sampling reads NPU. */\n\t\tpoll.add(function() { return refreshJrccpNpu(self.el && self.el.npuSummary); }, 60);")
+VIEW.write_text(s)
+for file in (INCLUDE,VIEW):
+    subprocess.run(['node','--check',str(file)],check=True)
+subprocess.run(['sh','-n',str(BACKEND)],check=True)
+assert ACL.read_bytes() and hashlib.sha256(ACL.read_bytes()).hexdigest()=='c0c7ea5d6a7d53322156960f4f0106b586da3777523061ef40f2fefd55f4819c'
+print('PASS: exact pinned NPU/LuCI/Vantage/OpenONU ABI; read-only summary in standard and Vantage System dashboard, 60s only')

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Regression of actual staged RPC and both rendered summaries; no hardware access."""
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tempfile
+
+root=Path(sys.argv[1])
+npu=root/'package/wood/luci-app-airoha-npu'
+backend=npu/'root/usr/libexec/rpcd/luci.airoha_npu'
+include=npu/'htdocs/luci-static/resources/view/status/include/27_airoha_npu.js'
+view=root/'feeds/vantage/luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'
+acl=json.loads((npu/'root/usr/share/rpcd/acl.d/luci-app-airoha-npu-summary.json').read_text())
+checks=0
+def check(cond,label):
+    global checks
+    assert cond,label
+    checks+=1
+    print('PASS',label)
+
+with tempfile.TemporaryDirectory(prefix='npu-summary-fixture-') as d:
+    temp=Path(d); drivers=temp/'drivers'; ppe=temp/'ppe'
+    ppe.mkdir(); drivers.mkdir()
+    # Use actual staged original RPC; substitute only test data roots and
+    # unrelated OpenWrt function library import. No actual sysfs/debugfs/devmem.
+    source=backend.read_text()
+    for old,new in [('. /lib/functions.sh',': # test fixture'),('local drivers="/sys/bus/platform/drivers"',f'local drivers="{drivers}"'),('local ppe="/sys/kernel/debug/ppe"',f'local ppe="{ppe}"')]:
+        assert source.count(old)==1,old
+        source=source.replace(old,new,1)
+    mock=temp/'rpc'; mock.write_text(source)
+    def rpc():
+        p=subprocess.run(['sh',str(mock),'call','getSummary'],capture_output=True,text=True,check=True)
+        return json.loads(p.stdout)
+    methods=json.loads(subprocess.run(['sh',str(mock),'list'],capture_output=True,text=True,check=True).stdout)
+    check(methods['getSummary']=={},'actual RPC advertises one fixed no-arg getSummary')
+    check(acl=={'luci-app-airoha-npu-summary':{'description':'Read only compact NPU/PPE dashboard summary','read':{'ubus':{'luci.airoha_npu':['getSummary']}}}},'separate narrow read-only ACL')
+    check(rpc()==dict(npu_loaded=False,ppe_npu_attached=None,npu_version=None,npu_cores=None,offload_bound=None),'known unbound driver vs unreadable PPE, firmware unknown')
+    device=drivers/'airoha-npu'/'1e900000.npu'; device.mkdir(parents=True)
+    (device/'fw_version').write_text('0.5\n')
+    (device/'num_cores').write_text('2\n')
+    (ppe/'config').write_text('npu_attached: 1\ngdm2_fwd_cfg: 02000003\n')
+    (ppe/'bind').write_text('0000a BND IPv4 HNAPT orig=private tuple\n0000b BND IPv6 5T orig=another tuple\n')
+    state=rpc()
+    check(state==dict(npu_loaded=True,ppe_npu_attached=True,npu_version='0.5',npu_cores=2,offload_bound=2),'attached driver/PPE, cached driver version and exact BND count; no addresses returned')
+    (ppe/'bind').write_text('')
+    check(rpc()['offload_bound']==0,'readable empty BND table correctly zero')
+    (ppe/'config').write_text('npu_attached: 0\n')
+    (ppe/'bind').write_text('unsupported format\n')
+    s=rpc()
+    check(s['npu_loaded'] is True and s['ppe_npu_attached'] is False and s['offload_bound'] is None,'driver bound but PPE detached and malformed table unknown')
+    (ppe/'config').write_text('npu_attached: 1\nnpu_attached: 0\n')
+    check(rpc()['ppe_npu_attached'] is None,'ambiguous PPE config unknown')
+    (device/'fw_version').write_text('0.5\n"bad"\n')
+    (device/'num_cores').write_text('-1\n')
+    s=rpc()
+    check(s['npu_version'] is None and s['npu_cores'] is None,'malformed kernel fields never inserted into JSON')
+    (device/'fw_version').write_text('0.5\n')
+    (drivers/'airoha-npu'/'2.npu').mkdir()
+    s=rpc()
+    check(s['npu_loaded'] is True and s['npu_version'] is None,'multiple bound devices not assigned arbitrary version')
+    (drivers/'airoha-npu'/'2.npu').rmdir()
+    (ppe/'bind').unlink(); (ppe/'config').unlink()
+    s=rpc()
+    check(s['offload_bound'] is None and s['ppe_npu_attached'] is None,'missing debugfs not misreported zero')
+
+    # Execute actual standard include and the exact Vantage shared/refresh
+    # functions in a DOM/RPC fixture; use no fabricated full dashboard source.
+    js=temp/'test.js'
+    js.write_text(r'''
+const fs=require('fs'), assert=require('assert');
+const [stdPath, vtPath]=process.argv.slice(2);
+const std=fs.readFileSync(stdPath,'utf8'), vt=fs.readFileSync(vtPath,'utf8');
+const mk=(tag,attr,children)=>({tag,attr,children});
+const dom={content(n,children){n.children=children}};
+const kv=(label,value)=>({label,value});
+let calls=0, fail=false, now=100, response={npu_loaded:true,ppe_npu_attached:false,offload_bound:0,npu_version:'0.5',npu_cores:2};
+const rpc={declare(o){
+  assert.equal(o.object,'luci.airoha_npu'); assert.equal(o.method,'getSummary');
+  assert.equal(o.reject,true); assert.equal(o.nobatch,true);
+  return function(){calls++; return fail?Promise.reject(new Error('offline')):Promise.resolve(response);};
+}};
+const document={hidden:false};
+const DateMock={now:()=>now};
+const view=new Function('baseclass','rpc','E','Date',std)({extend:o=>o},rpc,mk,DateMock);
+const vcommon=vt.slice(vt.indexOf('/* JRCCP_NPU_SUMMARY_BEGIN */'),vt.indexOf('/* JRCCP_NPU_SUMMARY_END */'));
+const vrefresh=vt.slice(vt.indexOf('/* JRCCP_NPU_REFRESH_BEGIN */'),vt.indexOf('/* JRCCP_NPU_REFRESH_END */'));
+assert(vcommon.length>500&&vrefresh.length>250);
+const v=new Function('rpc','E','doc','document','dom','kv',vcommon+vrefresh+'\nreturn {rows:jrccpNpuRows,refresh:refreshJrccpNpu};')(rpc,mk,null,document,dom,kv);
+function flat(o){return JSON.stringify(o);}
+(async()=>{
+  assert.equal((await view.load()).offload_bound,0); assert.equal(calls,1);
+  assert(flat(view.render(response)).includes('"0"'));
+  now+=5000; await view.load(); assert.equal(calls,1); console.log('PASS standard poll cache avoids repeated RPC within 60s');
+  now+=55000; fail=true; assert.equal(await view.load(),null); assert.equal(calls,2);
+  assert(flat(view.render(null)).includes('未知'));
+  now+=10; await view.load(); assert.equal(calls,2); console.log('PASS standard failed RPC unknown and throttled');
+  let rows=v.rows({npu_loaded:true,ppe_npu_attached:false,offload_bound:0,npu_version:'0.5',npu_cores:2});
+  assert.equal(rows[0][1],'已绑定'); assert.equal(rows[1][1],'未接入'); assert.equal(rows[2][1],'0');
+  rows=v.rows({npu_loaded:'true',ppe_npu_attached:0,offload_bound:null,npu_version:'<script>',npu_cores:-1});
+  assert(rows.every(r=>r[1]==='未知')); console.log('PASS strict typed fields and unknown values in Vantage shared renderer');
+  let node={}; fail=false; let before=calls;
+  await Promise.all([v.refresh(node),v.refresh(node)]); assert.equal(calls,before+1);
+  assert(flat(node.children).includes('0.5')); document.hidden=true; await v.refresh(node); assert.equal(calls,before+1);
+  document.hidden=false; fail=true; await v.refresh(node); assert(flat(node.children).includes('未知'));
+  console.log('PASS Vantage overlapping/hidden poll guard and failed RPC unknown');
+  assert.equal((vt.match(/poll\.add\(function\(\) \{ return refreshJrccpNpu\(self\.el && self\.el\.npuSummary\); \}, 60\);/g)||[]).length,1);
+  assert(vt.includes('el.npuSummary = E(\'dl\'')&&vt.includes("['NPU / PPE']), el.npuSummary"));
+  console.log('PASS actual Vantage System tile placement and dedicated 60s poll');
+})().catch(e=>{console.error(e);process.exit(1);});
+''')
+    subprocess.run(['node',str(js),str(include),str(view)],check=True)
+
+print(f'PASS: {checks} RPC/ACL regressions + 5 JS regressions; real hardware forwarding still requires on-device test')

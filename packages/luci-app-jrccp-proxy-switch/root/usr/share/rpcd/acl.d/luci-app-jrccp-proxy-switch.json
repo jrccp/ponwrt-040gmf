@@ -1,0 +1,7 @@
+{
+  "luci-app-jrccp-proxy-switch": {
+    "description": "Read, stop DAE or Honk, and restore direct offload using fixed proxy RPC",
+    "read": {"ubus":{"jrccp.proxyswitch":["status"]}},
+    "write": {"ubus":{"jrccp.proxyswitch":["stop_dae","stop_honk","force_dae","force_honk","restore_offload"]}}
+  }
+}

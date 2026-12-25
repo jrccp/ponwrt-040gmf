@@ -1,9 +1,9 @@
 # Independent OpenONU stable LTS candidate; no PonWrt ABI mixing, no automatic release or flashing.
-name: openonu-btf-npu · 040MF 6.18.66 · jrccp
+name: openonu-r2 · 040MF 6.18.66 · jrccp
 
 on:
   push:
-    branches: [040mf-openonu-lts-btf-npu-20261225]
+    branches: [040mf-openonu-r2-20261226]
     paths: ['.github/workflows/build-openonu-040mf.yml', 'feeds-openonu.conf', 'configs/**', 'packages/**', 'scripts/**']
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ on:
         default: '202612111518'
 
 concurrency:
-  group: openonu-btf-npu-${{ github.ref }}
+  group: openonu-r2-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -34,7 +34,7 @@ env:
 
 jobs:
   stage1:
-    if: github.ref == 'refs/heads/040mf-openonu-lts-btf-npu-20261225'
+    if: github.ref == 'refs/heads/040mf-openonu-r2-20261226'
     name: 第 1 段：准备 + 编译
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -70,7 +70,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm dwarves libdw-dev libgnutls28-dev uuid-dev ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -132,6 +132,11 @@ jobs:
           grep -Fx 'static bool xgpon_rx_overrun_recovery = true;' package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
           grep -Fx 'module_param(xgpon_rx_overrun_recovery, bool, 0644);' package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
           python3 ../scripts/test-audit-openonu-040-native.py
+          python3 ../scripts/test-audit-openonu-pon-targets.py
+          python3 ../scripts/prepare-openonu-pon-target-guard.py .
+          python3 ../scripts/test-openonu-pon-target-guard.py .
+          grep -Fx 'PKG_VERSION:=20261124' package/firmware/linux-firmware/Makefile
+          grep -Fx 'PKG_HASH:=2cabe10253005f55bf4bbc0ebb25c0964d66f7c4121ffa47853ff1e70ea1aa54' package/firmware/linux-firmware/Makefile
           python3 ../scripts/prepare-openonu-btf-rebuild.py .
 
       - name: 恢复下载缓存（只取不存：存的话会把同一次运行的编译进度挤出缓存）
@@ -164,11 +169,25 @@ jobs:
           test "$(git -C feeds/daede rev-parse HEAD)" = 75fa363da809c3b6b74a02f8a2d1abca2d4758c3
           grep -Fx 'PKG_VERSION:=2026.12.15' feeds/daede/dae/Makefile
           grep -Fx 'PKG_VERSION:=1.18.0' feeds/daede/luci-app-daede/Makefile
+          # Maintained upstream latest carries the exact official dae v2.1.3 plus performance fork.
+          grep -Fx 'CORE_UPSTREAM_COMMIT=0d85246c7aec30ca02bf82fcae213587f162de5c' feeds/daede/ci/pins.env
+          grep -Fx 'CORE_COMMIT=be2b6047eff8be8da7dfdcd0c007fd6d9f7f5175' feeds/daede/ci/pins.env
+          grep -Fx 'PKG_HASH:=c8ed542afac0442a14772905682cbb375eb12e6155a1db8b23a2f20d49b7fad1' feeds/daede/dae/Makefile
 
       - name: 本仓库的软件包（honk、luci-app-honk、luci-lib-daeuniverse、adguardhome 官方程序版）
         run: |
           grep -Fx 'PKG_VERSION:=1.0.3' packages/adguardhome/Makefile
           grep -Fx 'PKG_HASH:=87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45' packages/adguardhome/Makefile
+          # Latest official Honk binary and exact latest upstream LuCI/initial config.
+          honk_feed=e28378fe188d5b4edfc1d4be2e5f933df3396789
+          git init -q "$RUNNER_TEMP/honk-latest-feed"
+          git -C "$RUNNER_TEMP/honk-latest-feed" fetch --depth 1 https://github.com/daeuniverse/openwrt-packages.git "$honk_feed"
+          git -C "$RUNNER_TEMP/honk-latest-feed" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/honk-latest-feed" rev-parse HEAD)" = "$honk_feed"
+          diff -qr packages/honk/files "$RUNNER_TEMP/honk-latest-feed/honk/files"
+          for name in luci-app-honk luci-lib-daeuniverse; do diff -qr -x Makefile "packages/$name" "$RUNNER_TEMP/honk-latest-feed/$name"; done
+          grep -Fx 'PKG_VERSION:=0.1.0_beta8' packages/honk/Makefile
+          grep -Fx 'PKG_HASH:=909c6fd94bc4b6456638671cc824fe78c40536e3e9a31d7544ecb327abd4b2b8' packages/honk/Makefile
           mkdir -p openwrt/package/wood
           cp -a packages/honk packages/luci-app-honk packages/luci-lib-daeuniverse packages/adguardhome openwrt/package/wood/
           # AGH 用官方编好的程序（packages/adguardhome），不用源里从源码编的包；
@@ -187,6 +206,39 @@ jobs:
           cd ..
           # The native OpenWrt AGH recipe lacks the explicit opt-in used by the other line.
           python3 scripts/prepare-openonu-agh.py openwrt
+          # Official ImmortalWrt LuCI (Chinese translations + UCI enabled flag).
+          # Pinned OpenWrt LuCI exists but does not expose the enabled flag.
+          agh_ui_sha=5ee584a3bab1e8766c1adc9e0aae260ee766584d
+          git init -q "$RUNNER_TEMP/agh-official-luci"
+          git -C "$RUNNER_TEMP/agh-official-luci" fetch --depth 1 --filter=blob:none https://github.com/immortalwrt/luci.git "$agh_ui_sha"
+          git -C "$RUNNER_TEMP/agh-official-luci" sparse-checkout set applications/luci-app-adguardhome
+          git -C "$RUNNER_TEMP/agh-official-luci" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/agh-official-luci" rev-parse HEAD)" = "$agh_ui_sha"
+          for link in openwrt/package/feeds/*/luci-app-adguardhome; do
+            if [ -e "$link" ] || [ -L "$link" ]; then test -L "$link"; rm -- "$link"; fi
+          done
+          cp -a "$RUNNER_TEMP/agh-official-luci/applications/luci-app-adguardhome" openwrt/package/wood/
+          sed -i 's@include ../../luci.mk@include $(TOPDIR)/feeds/luci/luci.mk@' openwrt/package/wood/luci-app-adguardhome/Makefile
+          test -s openwrt/package/wood/luci-app-adguardhome/po/zh_Hans/adguardhome.po
+          grep -F "'enabled'," openwrt/package/wood/luci-app-adguardhome/htdocs/luci-static/resources/view/adguardhome/config.js
+          node --check openwrt/package/wood/luci-app-adguardhome/htdocs/luci-static/resources/view/adguardhome/config.js
+          python3 scripts/prepare-openonu-ttyd.py openwrt
+          # Separate narrow stop-only proxy control; test real helper source and negative fixtures.
+          python3 packages/luci-app-jrccp-proxy-switch/tests/test_proxy_switch.py
+          cp -a packages/luci-app-jrccp-proxy-switch openwrt/package/wood/
+          chmod 0755 openwrt/package/wood/luci-app-jrccp-proxy-switch/root/usr/libexec/rpcd/jrccp.proxyswitch
+          # Lucky is a 14MB ARM64 download; keep same-build signed optional APK rather than overflow 60MiB FIT.
+          lucky_sha=6a45642e369c70d8eb4ecb7aba092e2787d42dfb
+          git init -q "$RUNNER_TEMP/lucky-upstream"
+          git -C "$RUNNER_TEMP/lucky-upstream" fetch --depth 1 https://github.com/gdy666/luci-app-lucky.git "$lucky_sha"
+          git -C "$RUNNER_TEMP/lucky-upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/lucky-upstream" rev-parse HEAD)" = "$lucky_sha"
+          cp -a "$RUNNER_TEMP/lucky-upstream/lucky" "$RUNNER_TEMP/lucky-upstream/luci-app-lucky" openwrt/package/wood/
+          grep -Fx 'PKG_VERSION:=3.5.0' openwrt/package/wood/lucky/Makefile
+          sed -i 's/^PKG_HASH:=skip$/PKG_HASH:=e79982e1733d51b3237838e251bbc606e65aad1904884fb65a427d57bb6f83e3/' openwrt/package/wood/lucky/Makefile
+          grep -Fx 'PKG_HASH:=e79982e1733d51b3237838e251bbc606e65aad1904884fb65a427d57bb6f83e3' openwrt/package/wood/lucky/Makefile
+          # Lucky local app expects luci.mk in a feed root; point it at pinned official LuCI if relative.
+          sed -i 's@include ../../luci.mk@include $(TOPDIR)/feeds/luci/luci.mk@; s@include ../luci.mk@include $(TOPDIR)/feeds/luci/luci.mk@' openwrt/package/wood/luci-app-lucky/Makefile
           python3 scripts/prepare-openonu-update-safety.py openwrt
           # 网页上传会丢掉可执行权限：按 daeuniverse 原仓库恢复（luci.mk 用 cp -pR 装 root/，权限原样进固件）
           chmod 755 openwrt/package/wood/honk/files/honk.init \
@@ -222,6 +274,8 @@ jobs:
           sh -n openwrt/package/wood/honk/files/honk.init
           sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
           python3 scripts/stage-040-multi.py openwrt packages/luci-app-jrccp-multidial
+          python3 scripts/test-openonu-proxy-offload.py
+          python3 scripts/prepare-openonu-proxy-offload.py openwrt
           python3 scripts/test-040-mwan3-gate.py openwrt
           git init openwrt/package/wood/luci-theme-argon
           git -C openwrt/package/wood/luci-theme-argon remote add origin https://github.com/jerrykuku/luci-theme-argon.git
@@ -251,6 +305,8 @@ jobs:
           for f in Makefile LICENSE htdocs root po; do cp -a "$RUNNER_TEMP/airoha-npu/$f" openwrt/package/wood/luci-app-airoha-npu/; done
           chmod 755 openwrt/package/wood/luci-app-airoha-npu/root/usr/libexec/rpcd/luci.airoha_npu
           node --check openwrt/package/wood/luci-app-airoha-npu/htdocs/luci-static/resources/view/airoha_npu/status.js
+          python3 scripts/stage-openonu-npu-dashboard.py openwrt
+          python3 scripts/test-openonu-npu-dashboard.py openwrt
           node packages/luci-app-jrccp-multidial/tests/test_view.js
           # No prior autobind script is permitted anywhere in the build.
           find openwrt/package openwrt/feeds -name '90-usbip-autobind' -type f -print -delete
@@ -277,7 +333,7 @@ jobs:
           old = chr(36) + '(3)'
           marker = 'if ! echo " ' + old + ' " | grep -q'
           assert s.count(marker) == 1, 'Unsupported rootfs init enable hook'
-          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy miniupnpd dae daed honk adguardhome usbipd usbip-control-gateway usbip-control-watchdog')))
+          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy miniupnpd dae daed honk lucky p910nd usbipd usbip-control-gateway usbip-control-watchdog')))
           ROOTFS_040
 
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
@@ -309,8 +365,8 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
-          APP_OPTIONAL='luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-app-ddns-go ddns-go'
+          APP_CORE='kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload honk luci-app-honk adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables airoha-pon-debug luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          APP_OPTIONAL='kmod-crypto-hw-eip93 luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-app-ddns-go ddns-go lucky luci-app-lucky luci-i18n-lucky-zh-cn p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn'
           APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater luci-theme-openonu xray-core xray-tproxy tailscale dae-geoip dae-geosite'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
@@ -324,7 +380,7 @@ jobs:
           printf 'CONFIG_LUCI_LANG_zh_Hans=y\nCONFIG_KERNEL_NAMESPACES=y\nCONFIG_KERNEL_NET_NS=y\nCONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\nCONFIG_KERNEL_DEBUG_INFO=y\nCONFIG_KERNEL_DEBUG_INFO_BTF=y\n# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_KERNEL_XDP_SOCKETS=y\nCONFIG_KERNEL_BPF_EVENTS=y\nCONFIG_KERNEL_KPROBES=y\nCONFIG_KERNEL_CGROUP_BPF=y\n' >> .config
           # USB Wi-Fi common STA adapters embedded; less common Wi-Fi 6/7 and
           # Travelmate offered as same-build offline packages. No default SSID.
-          USB_WIFI_CORE='wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware'
+          USB_WIFI_CORE='wifi-scripts wpad-openssl iw iwinfo wireless-regdb kmod-mt7601u kmod-rt2800-usb kmod-ath9k-htc kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-rtl8xxxu kmod-rtw88-8812au kmod-rtw88-8821au kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8822cu rtl8188eu-firmware rtl8188fu-firmware rtl8192cu-firmware rtl8192eu-firmware rtl8723bu-firmware rtl8723au-firmware kmod-usb-net-rtl8152 kmod-usb-net-asix-ax88179'
           USB_WIFI_EXTRA='kmod-mt7663u kmod-mt7925u kmod-rtw88-8814au kmod-rtw88-8723du kmod-rtw89-8852au kmod-rtw89-8852bu kmod-rtw89-8852cu kmod-rtw89-8851bu luci-app-travelmate travelmate'
           for pkg in $USB_WIFI_CORE $USB_WIFI_EXTRA; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
@@ -458,7 +514,7 @@ jobs:
           test -x "$RUNNER_TEMP/agh-preflight/AdGuardHome"
           test -s "$RUNNER_TEMP/agh-preflight/LICENSE.txt"
           LC_ALL=C readelf -h "$RUNNER_TEMP/agh-preflight/AdGuardHome" | grep -E 'Machine:[[:space:]]*AArch64'
-          grep -F "option enabled '0'" package/wood/adguardhome/files/adguardhome.conf
+          grep -F "option enabled '1'" package/wood/adguardhome/files/adguardhome.conf
           grep -F "PROG=/usr/bin/AdGuardHome" package/wood/adguardhome/files/adguardhome.init
 
       - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
@@ -495,6 +551,11 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
+            FORMAL-CORE-PACKAGES.txt
+            FORMAL-OPTIONAL-PACKAGES.txt
+            FORMAL-EXCLUDED-PACKAGES.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
           key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
 
   stage2:
@@ -535,7 +596,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm dwarves libdw-dev libgnutls28-dev uuid-dev ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -550,6 +611,11 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
+            FORMAL-CORE-PACKAGES.txt
+            FORMAL-OPTIONAL-PACKAGES.txt
+            FORMAL-EXCLUDED-PACKAGES.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
           key: ${{ needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
 
@@ -613,6 +679,11 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
+            FORMAL-CORE-PACKAGES.txt
+            FORMAL-OPTIONAL-PACKAGES.txt
+            FORMAL-EXCLUDED-PACKAGES.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
           key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
 
   stage3:
@@ -650,7 +721,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm dwarves libdw-dev libgnutls28-dev uuid-dev ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -665,6 +736,11 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
+            FORMAL-CORE-PACKAGES.txt
+            FORMAL-OPTIONAL-PACKAGES.txt
+            FORMAL-EXCLUDED-PACKAGES.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
           key: ${{ needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
 
@@ -727,7 +803,7 @@ jobs:
           for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+          for pkg in honk luci-app-honk adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
           for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy; do
@@ -775,6 +851,11 @@ jobs:
           sha256sum "$scu" "$phy" > ../CORE-USB-SERDES.txt
           grep -Eq '[[:space:]]\.BTF[[:space:]]' ../CORE-ELF-SECTIONS.txt
           grep -Fx 'CONFIG_NET_NS=y' "${cfg[0]}"
+          grep -Fx 'CONFIG_NF_CONNTRACK_PROCFS=y' "${cfg[0]}"
+          for cfgkey in CRYPTO_AES_ARM64_CE CRYPTO_AES_ARM64_CE_BLK CRYPTO_AES_ARM64_CE_CCM CRYPTO_GHASH_ARM64_CE CRYPTO_HW; do grep -Fx "CONFIG_${cfgkey}=y" "${cfg[0]}"; done
+          grep -E '^CONFIG_CRYPTO_DEV_EIP93=(y|m)$' "${cfg[0]}"
+          grep -Fx 'CONFIG_CRYPTO_DEV_EIP93_GENERIC_SW_MAX_LEN=256' "${cfg[0]}"
+          grep -Fx 'CONFIG_CRYPTO_DEV_EIP93_AES_128_SW_MAX_LEN=512' "${cfg[0]}"
           grep -Fx 'CONFIG_NAMESPACES=y' "${cfg[0]}"
           # Extract the actual FIT filesystem payload, never substitute a staging target.
           fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
@@ -786,7 +867,7 @@ jobs:
           unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
           root="$RUNNER_TEMP/040-rootfs"
           # Concrete runtime-file gate, in addition to installed package metadata.
-          for module in nf_conntrack tcp_bbr nf_nat nf_flow_table nf_flow_table_inet nft_ct nft_nat nft_chain_nat nft_flow_offload usbip-core usbip-host vhci-hcd mt7601u rt2800usb ath9k_htc mt76x0u mt76x2u mt7921u rtl8xxxu rtw88_8812au rtw88_8821au rtw88_8822bu rtw88_8822cu; do
+          for module in nf_conntrack tcp_bbr nf_nat nf_flow_table nf_flow_table_inet nft_ct nft_nat nft_chain_nat nft_flow_offload usbip-core usbip-host vhci-hcd mt7601u rt2800usb ath9k_htc mt76x0u mt76x2u mt7921u rtl8xxxu rtw88_8812au rtw88_8821au rtw88_8822bu rtw88_8822cu r8152 ax88179_178a; do
             found="$(find "$root/lib/modules" -type f -name "$module.ko" -print)"
             test "$(printf '%s\n' "$found" | grep -c .)" -eq 1
             sha256sum "$found" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
@@ -795,6 +876,11 @@ jobs:
             test -s "$root/lib/firmware/airoha/$f"
             sha256sum "$root/lib/firmware/airoha/$f" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
           done
+          # linux-firmware 20261124 WHENCE: AN7583 0.5, exact public source blobs.
+          printf '%s  %s\n' 21f06212c46803bfee0907ad755d55ea0f3672d4e81b59c63b3e0437239dfca4 "$root/lib/firmware/airoha/an7583_npu_data.bin" | sha256sum -c
+          printf '%s  %s\n' 0d8bc1d22eee5bb4f36a70d1d450132f55493b88348d46e532894b564a36cca4 "$root/lib/firmware/airoha/an7583_npu_rv32.bin" | sha256sum -c
+          test "$(stat -c %s "$root/lib/firmware/airoha/an7583_npu_data.bin")" = 3244
+          test "$(stat -c %s "$root/lib/firmware/airoha/an7583_npu_rv32.bin")" = 85432
           for f in www/luci-static/resources/view/airoha_npu/status.js usr/libexec/rpcd/luci.airoha_npu usr/share/luci/menu.d/luci-app-airoha-npu.json usr/share/rpcd/acl.d/luci-app-airoha-npu.json usr/share/luci-app-daede/update-pkg.sh usr/share/luci-app-daede/update-geo.sh usr/share/luci-app-daede/refresh-index.sh usr/libexec/daeuniverse-pkg www/luci-static/resources/daeuniverse/service.js; do
             test -s "$root/$f"
             sha256sum "$root/$f" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
@@ -808,7 +894,7 @@ jobs:
           test -s "$root/etc/config/adguardhome"
           grep -F 'option config_file' "$root/etc/config/adguardhome"
           grep -F 'option work_dir' "$root/etc/config/adguardhome"
-          printf '%s  %s\n' 10938a3f3602cafb71258429ae42a87fca3165258ce38b03f3624e0641ce2d9f "$root/usr/bin/honk-core" | sha256sum -c
+          printf '%s  %s\n' a8d0bfbb801fc178ba283bcafddf37743fbaae0772ad539c24bef712ee89ad3c "$root/usr/bin/honk-core" | sha256sum -c
           LC_ALL=C readelf -h "$root/usr/bin/honk-core" | grep -E 'Machine:[[:space:]]*AArch64'
           sha256sum "$root/usr/bin/honk-core" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
           # Rebuild expected geosite from exact native and pinned supplement; preserve all native categories.
@@ -822,7 +908,10 @@ jobs:
           for svc in appfilter daed; do test ! -e "$root/etc/init.d/$svc"; done
           for f in usr/bin/dae usr/bin/honk-core usr/bin/AdGuardHome usr/sbin/usbipd usr/sbin/usbip usr/sbin/usbip-gateway usr/libexec/rpcd/usbip-control usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/jrccp.multidial usr/libexec/jrccp-proxy-exclusive; do test -x "$root/$f"; done
           for f in usr/bin/daed etc/hotplug.d/usb/90-usbip-autobind; do test ! -e "$root/$f"; done
-          for svc in dae honk adguardhome; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          for svc in dae honk; do grep -F "option enabled '0'" "$root/etc/config/$svc"; done
+          grep -F "option enabled '1'" "$root/etc/config/adguardhome"
+          test -e "$root/etc/rc.d/S19adguardhome"
+          test -e "$root/etc/rc.d/S99ttyd"
           # Verify the final embedded executable is exactly the pinned upstream payload.
           agh="dl/AdGuardHome_linux_arm64-v1.0.3.tar.gz"
           printf '%s  %s\n' 87ccc0d235f4d6b1746ca173d4df9e6badda0a03ff91c499c4bf6d2df78cee45 "$agh" | sha256sum -c
@@ -836,7 +925,7 @@ jobs:
           grep -F "option ipv4 '1'" "$root/etc/config/usbipd"
           grep -F "option ipv6 '0'" "$root/etc/config/usbipd"
           grep -F "option port '3240'" "$root/etc/config/usbipd"
-          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*adguardhome' -o -name 'S*usbipd' -o -name 'S*usbip-control-gateway' -o -name 'S*usbip-control-watchdog' -o -name 'S*mwan3' \) -print -quit)"
+          test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*dae' -o -name 'S*honk' -o -name 'S*usbipd' -o -name 'S*usbip-control-gateway' -o -name 'S*usbip-control-watchdog' -o -name 'S*mwan3' \) -print -quit)"
           grep -F 'tcp dport 3240 jump usbip_control_v4_grants' "$root/etc/nftables.d/90-usbip-control.nft"
           grep -F 'tcp dport 3240 drop' "$root/etc/nftables.d/90-usbip-control.nft"
           grep -F 'tcp dport 3241 drop' "$root/etc/nftables.d/90-usbip-control.nft"
@@ -851,6 +940,11 @@ jobs:
           test ! -e "$root/var/run/jrccp-mwan3.active"
           grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/dae"
           grep -F 'jrccp-proxy-exclusive' "$root/etc/init.d/honk"
+          test -x "$root/usr/libexec/jrccp-proxy-offload"
+          sh -n "$root/usr/libexec/jrccp-proxy-offload"
+          grep -F 'jrccp-proxy-offload block' "$root/usr/libexec/jrccp-proxy-exclusive"
+          grep -F 'fs.access("/var/run/jrccp-proxy-policy.active")' "$root/usr/share/ucode/fw4.uc"
+          test ! -e "$root/var/run/jrccp-proxy-policy.active"
           LC_ALL=C readelf -h "$root/usr/sbin/usbip-gateway" | grep -E 'Machine:[[:space:]]*AArch64'
           if strings "$root/usr/sbin/usbip-gateway" | grep -- '--namespace-test'; then exit 1; fi
           for f in usr/libexec/usbip-control/server.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/watchdog.sh usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft; do
@@ -878,6 +972,15 @@ jobs:
           grep -F '"admin/dashboard"' "$root/usr/share/luci/menu.d/zz-luci-app-vantage.json"
           test -s "$root/www/luci-static/resources/view/vantage/overview.js"
           node --check "$root/www/luci-static/resources/view/vantage/overview.js"
+          node --check "$root/www/luci-static/resources/view/status/include/27_airoha_npu.js"
+          grep -F 'getSummary' "$root/www/luci-static/resources/view/status/include/27_airoha_npu.js"
+          grep -F 'getSummary' "$root/www/luci-static/resources/view/vantage/overview.js"
+          grep -F 'getSummary' "$root/usr/libexec/rpcd/luci.airoha_npu"
+          python3 - "$root/usr/share/rpcd/acl.d/luci-app-airoha-npu-summary.json" <<'NPU_SUMMARY_ACL'
+          import json,sys
+          d=json.load(open(sys.argv[1]))['luci-app-airoha-npu-summary']
+          assert d['read']=={'ubus':{'luci.airoha_npu':['getSummary']}} and 'write' not in d
+          NPU_SUMMARY_ACL
           node --check "$root/www/luci-static/vantage/login.js"
           # Exercise the installed recovery script against the actual extracted asset directories.
           validity="$root/etc/uci-defaults/31_luci-theme-validity"
@@ -943,10 +1046,13 @@ jobs:
           apk="$PWD/staging_dir/host/bin/apk"
           test -x "$apk"
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
-          for pkg in honk luci-app-honk adguardhome dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+          for pkg in honk luci-app-honk adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
           for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
           # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
+          while read -r pkg; do awk -v p="$pkg" '$1==p{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done < ../FORMAL-CORE-PACKAGES.txt
           python3 ../scripts/audit-openonu-040-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-OPENONU-WEB.txt
+          python3 ../scripts/audit-openonu-management.py "$root" ../FORMAL-IMAGE-PACKAGES.txt >> ../FORMAL-OPENONU-WEB.txt
+          python3 ../scripts/test-openonu-runtime-smoke.py "$root" | tee -a ../FORMAL-OPENONU-WEB.txt
           module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
           test "$(printf '%s\n' "$module" | grep -c .)" = 1
           # Source is locked; AUTOREMOVE intentionally discards the compiled copy. Reproduce it separately.
@@ -1009,10 +1115,10 @@ jobs:
               print('PASS actual ELF __param xgpon_stock_bwmap int 0644 default=-1')
           PON_PARAM_ELF
           sha256sum "$module" package/pon/airoha-xpon/src/airoha-xpon-xgpon.c >> ../FORMAL-OPENONU-WEB.txt
-          for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall luci-app-ttyd luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
+          for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
             awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           done
-          for pkg in luci-app-ddns-go ddns-go kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
+          for pkg in kmod-crypto-hw-eip93 luci-app-ddns-go ddns-go lucky luci-app-lucky luci-i18n-lucky-zh-cn p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
             test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
           done
           mkdir -p "$RUNNER_TEMP/multi-final/tests" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial"
@@ -1041,6 +1147,19 @@ jobs:
           # Every produced APK has a build-key signature; target modules must match image kernel ABI.
           find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
           test -s ../FORMAL-APK-VERIFY.txt
+          # EIP93 is an opt-in same-build APK: the OpenONU author warns of DMA
+          # priority inversion slowing wired throughput when forced on (#6).
+          mapfile -t eip_apks < <(find bin -type f -name 'kmod-crypto-hw-eip93-[0-9]*.apk' | sort)
+          test "${#eip_apks[@]}" = 1
+          mkdir -p "$RUNNER_TEMP/eip93-optional"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${eip_apks[0]}"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/eip93-optional" "${eip_apks[0]}"
+          mapfile -t eips < <(find "$RUNNER_TEMP/eip93-optional/lib/modules" -name crypto-hw-eip93.ko -type f)
+          test "${#eips[@]}" = 1
+          LC_ALL=C readelf -h "${eips[0]}" | grep -E 'Machine:[[:space:]]*AArch64'
+          grep -R -F 'crypto-hw-eip93' "$RUNNER_TEMP/eip93-optional/etc/modules.d"
+          test -z "$(find "$root/lib/modules" -name crypto-hw-eip93.ko -type f -print -quit)"
+          sha256sum "${eip_apks[0]}" "${eips[0]}" >> ../FORMAL-OPENONU-RUNTIME-ASSETS.txt
           mapfile -t geo_apks < <(find bin -type f -name 'v2ray-geosite-20261108011013-r2*.apk' | sort)
           test "${#geo_apks[@]}" = 1
           mkdir -p "$RUNNER_TEMP/openonu-signed-geosite"
@@ -1111,6 +1230,13 @@ jobs:
           dumpimage -T flat_dt -p "$fit_dtb_index" -o "$RUNNER_TEMP/openonu-final-board.dtb" "${images[0]}"
           cp "${cfg[0]}" ../FORMAL-OPENONU-KERNEL.config
           python3 ../scripts/audit-openonu-040-native.py --rootfs "$root" --manifest ../FORMAL-IMAGE-PACKAGES.txt --kernel-config ../FORMAL-OPENONU-KERNEL.config --dtb "$RUNNER_TEMP/openonu-final-board.dtb" | tee ../FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
+          python3 ../scripts/audit-openonu-pon-targets.py "$root" "$RUNNER_TEMP/openonu-final-board.dtb" | tee -a ../FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
+          for f in airoha-pon-data pon-board-identity; do
+            test -x "$root/usr/libexec/$f"
+            grep -F 'validate_mf_ubi_layout' "$root/usr/libexec/$f"
+            cmp package/pon/luci-app-pon/root/usr/libexec/"$f" "$root/usr/libexec/$f"
+            sha256sum "$root/usr/libexec/$f" >> ../FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
+          done
           test -n "$(find bin -type f -name packages.adb -print -quit)"
           printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
@@ -1151,7 +1277,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo

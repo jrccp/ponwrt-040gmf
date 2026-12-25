@@ -1,0 +1,87 @@
+#!/bin/sh
+# Runtime-only offload policy. Never writes UCI, never flushes firewall.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+MARK=/var/run/jrccp-proxy-policy.active
+FWLOCK=/var/run/fw4.lock
+CORELOCK=/var/lock/jrccp-proxy-core.lock
+FLOCK=/usr/bin/util-linux-flock
+FW4=/sbin/fw4
+FW4UC=/usr/share/ucode/fw4.uc
+NFT=/usr/sbin/nft
+JSONFILTER=/usr/bin/jsonfilter
+CONNTRACK=/proc/net/nf_conntrack
+UBUS=/bin/ubus
+log() { logger -t jrccp-proxy-offload "$*"; }
+fail() { log "$*"; exit 1; }
+check_tools() {
+    for x in "$FLOCK" "$FW4" "$NFT" "$JSONFILTER" "$UBUS"; do [ -x "$x" ] || fail "component missing: $x"; done
+    grep -F 'jrccp-proxy-policy.active' "$FW4UC" >/dev/null 2>&1 || fail 'fw4 marker guard missing'
+}
+fw_lock() { exec 8>"$FWLOCK" && "$FLOCK" -w 10 8; }
+fw_unlock() { exec 8>&-; }
+mark() { (umask 077; : > "$MARK"); }
+# nft JSON's first metainfo is required to prove a successful structured snapshot.
+# jsonfilter empty matches exit 1; errors on malformed JSON are rejected by schema gate.
+no_flowtable() {
+    local temp schema matches rc
+    temp=$(mktemp /tmp/jrccp-flowtable.XXXXXX) || return 1
+    if ! "$NFT" -j list ruleset > "$temp" 2>/dev/null; then rm -f "$temp"; return 1; fi
+    schema=$("$JSONFILTER" -i "$temp" -e '@.nftables[0].metainfo.json_schema_version' 2>/dev/null) || { rm -f "$temp"; return 1; }
+    [ "$schema" = 1 ] || { rm -f "$temp"; return 1; }
+    matches=$("$JSONFILTER" -i "$temp" -e '@.nftables[*].flowtable.name' 2>/dev/null); rc=$?
+    rm -f "$temp"
+    [ "$rc" = 0 ] || [ "$rc" = 1 ] || return 1
+    [ -z "$matches" ] || return 1
+    [ -r "$CONNTRACK" ] || return 1
+    grep -Eq '\[(HW_OFFLOAD|OFFLOAD)\]' "$CONNTRACK" 2>/dev/null
+    [ "$?" = 1 ]
+}
+no_engine() {
+    local svc result
+    if pidof dae honk-core daed >/dev/null 2>&1; then return 1; fi
+    for svc in dae honk daed; do
+        result=$("$UBUS" call service list "{\"name\":\"$svc\"}" 2>/dev/null) || return 1
+        [ "$(printf '%s' "$result" | tr -d '[:space:]')" = '{}' ] || return 1
+    done
+    [ ! -e /sys/class/net/dae0 ] && [ ! -e /var/run/netns/daens ] && [ ! -e /var/run/jrccp-mwan3.active ]
+}
+case "$1:$#" in
+    block:1)
+        # Caller owns the lifetime core lock. Create marker under normal fw4
+        # lock, release before fw4 reload (fw4 takes that lock itself).
+        check_tools
+        fw_lock || fail 'cannot lock firewall'
+        mark || { fw_unlock; fail 'cannot set safe proxy marker'; }
+        fw_unlock
+        # Repeated proxy restarts need not reload a firewall already proven safe.
+        fw_lock || fail 'cannot verify firewall'
+        if no_flowtable; then fw_unlock; exit 0; fi
+        fw_unlock
+        "$FW4" reload || fail 'firewall reload failed; marker retained, proxy not started'
+        i=0
+        while [ "$i" -lt 12 ]; do
+            fw_lock || fail 'cannot verify firewall'
+            if no_flowtable; then fw_unlock; log 'proxy policy: routed and bridge offload disabled'; exit 0; fi
+            fw_unlock; sleep 1; i=$((i+1))
+        done
+        fail 'flowtable/conntrack offload still present or unknown; marker retained, proxy not started'
+        ;;
+    restore:1)
+        # Explicit user action only. No restore while another engine can start.
+        check_tools
+        exec 7>"$CORELOCK" && "$FLOCK" -n 7 || fail 'proxy lifetime lock busy'
+        no_engine || fail 'proxy or shared resources still present; cannot restore direct acceleration'
+        fw_lock || fail 'cannot lock firewall'
+        no_engine || { fw_unlock; fail 'proxy state changed'; }
+        rm -f "$MARK" || { fw_unlock; fail 'cannot clear proxy policy marker'; }
+        fw_unlock
+        if ! "$FW4" reload; then
+            fw_lock && mark; fw_unlock
+            "$FW4" reload >/dev/null 2>&1 || :
+            fail 'reload failed; direct acceleration not confirmed, conservative marker restored'
+        fi
+        log 'direct policy restored; actual offload still follows firewall settings and hardware eligibility'
+        ;;
+    *) exit 2;;
+esac
