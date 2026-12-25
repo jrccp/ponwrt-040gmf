@@ -365,6 +365,7 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
+          python3 ../scripts/prepare-openonu-dns-security.py "$PWD"
           # EIP93 module embedded on owner's request, explicit manual load only.
           python3 - <<'EIP93_NO_AUTOLOAD'
           from pathlib import Path
@@ -1108,6 +1109,7 @@ jobs:
           done
           awk '$1=="iwinfo" && $2=="2026.12.16~fddb8642-r1"{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           awk '$1=="libiwinfo20230701" && $2=="2026.12.16~fddb8642-r1"{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          awk '$1 ~ /^dnsmasq(-full|-dhcpv6)?$/ && $2=="2.93-r18"{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           test -s "$root/usr/sbin/uhttpd"
           test -s "$root/usr/lib/uhttpd_ubus.so"
           awk '$1=="libpcap1"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt

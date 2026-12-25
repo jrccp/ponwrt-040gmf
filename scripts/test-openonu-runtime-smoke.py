@@ -20,6 +20,9 @@ with tempfile.TemporaryDirectory() as t:
         cfg.chmod(0o600)
         rc,output=run('usr/bin/dae','validate','-c',cfg,env=env)
         assert (rc==0)==valid,(fallback,rc,output[:2000])
+    rc,output=run('usr/sbin/dnsmasq','--test','--conf-file=/dev/null')
+    assert rc==0,(rc,output[:2000])
+    print('PASS actual patched DNSMasq syntax-only smoke, no network listener')
     print('PASS actual DAE parser: valid config accepted, invalid outbound rejected; no daemon')
     for label,nft in [('empty',[{'metainfo':{'json_schema_version':1}}]),('full',[{'metainfo':{'json_schema_version':1}},{'flowtable':{'name':'ft','family':'inet'}}])]:
         p=t/(label+'.json');p.write_text(json.dumps({'nftables':nft}))
