@@ -2,9 +2,10 @@
 """Exercise real extracted ARM64 binaries in isolated loopback fixtures under qemu."""
 import contextlib,json,os,pathlib,re,signal,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error
 root=pathlib.Path(sys.argv[1]).resolve()
-def qemu(binary,*args):return ['qemu-aarch64','-L',str(root),str(root/binary),*map(str,args)]
-def run(binary,*args):
-    r=subprocess.run(qemu(binary,*args),text=True,capture_output=True,timeout=20)
+honk=pathlib.Path(sys.argv[2]).resolve()
+def qemu(binary,*args):return ['qemu-aarch64','-L',str(root),str(honk/binary if binary=='usr/bin/honk-core' else root/binary),*map(str,args)]
+def run(binary,*args,env=None):
+    r=subprocess.run(qemu(binary,*args),text=True,capture_output=True,timeout=20,env=env)
     return r.returncode,r.stdout+r.stderr
 for path,version in [('usr/bin/AdGuardHome','1.0.3'),('usr/bin/dae','2026.12.15'),('usr/bin/honk-core','0.1.0-beta.8'),('usr/bin/ttyd','1.7.7')]:
     rc,s=run(path,'--version')
@@ -12,6 +13,14 @@ for path,version in [('usr/bin/AdGuardHome','1.0.3'),('usr/bin/dae','2026.12.15'
     print('PASS actual extracted ARM64 --version',path,version)
 with tempfile.TemporaryDirectory() as t:
     t=pathlib.Path(t)
+    env=dict(os.environ,DAE_LOCATION_ASSET=str(root/'usr/share/v2ray'))
+    for fallback,valid in [('direct',True),('not_defined',False)]:
+        cfg=t/('dae-'+fallback+'.dae')
+        cfg.write_text('global {\n log_level: info\n}\nrouting {\n fallback: '+fallback+'\n}\n')
+        cfg.chmod(0o600)
+        rc,output=run('usr/bin/dae','validate','-c',cfg,env=env)
+        assert (rc==0)==valid,(fallback,rc,output[:2000])
+    print('PASS actual DAE parser: valid config accepted, invalid outbound rejected; no daemon')
     for label,nft in [('empty',[{'metainfo':{'json_schema_version':1}}]),('full',[{'metainfo':{'json_schema_version':1}},{'flowtable':{'name':'ft','family':'inet'}}])]:
         p=t/(label+'.json');p.write_text(json.dumps({'nftables':nft}))
         rc,s=run('usr/bin/jsonfilter','-i',p,'-e','@.nftables[0].metainfo.json_schema_version')

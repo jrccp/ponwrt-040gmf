@@ -63,6 +63,8 @@ with tempfile.TemporaryDirectory(prefix='jrccp-proxy-switch-') as d:
     # Shell RPC fixture. Rewrite only literal path constants in a test copy.
     fixture=t/'fixture'; fixture.mkdir(); init=fixture/'init'; init.mkdir()
     state=fixture/'state'; state.mkdir(); log=fixture/'calls.log'
+    bindir=fixture/'bin'; bindir.mkdir()
+    for n in ('dae','honk-core'): executable(bindir/n,'#!/bin/sh\nexit 0\n')
     common=f'export FIXTURE={fixture}\n'
     executable(fixture/'helper', '#!/bin/sh\n'+common+r'''
 log="$FIXTURE/calls.log"; state="$FIXTURE/state"
@@ -122,7 +124,7 @@ esac
     shell=SH.read_text()
     paths={'HELPER':fixture/'helper','UBUS':fixture/'ubus','UCI':fixture/'uci',
            'FLOCK':Path('/usr/bin/flock'),'TIMEOUT':fixture/'timeout',
-           'OPLOCK':fixture/'op.lock','INITDIR':init,'NS':fixture/'ns',
+           'OPLOCK':fixture/'op.lock','INITDIR':init,'BINDIR':bindir,'NS':fixture/'ns',
            'LINK':fixture/'link','MWAN':fixture/'mwan','OFFLOAD':fixture/'offload','POLICY':fixture/'policy'}
     import re
     for n,v in paths.items():
@@ -144,6 +146,14 @@ esac
         assert x.returncode==0,x
         return json.loads(x.stdout)
     def calls(): return log.read_text().splitlines()
+    setup(**{'dae.count':0,'dae.reg':'no'})
+    check(rpc_call('status')['honk_installed']=='yes','installed Honk reported')
+    (bindir/'honk-core').unlink()
+    check(rpc_call('status')['honk_installed']=='unknown','partial Honk install reported unknown')
+    saved=(init/'honk').read_text(); (init/'honk').unlink()
+    check(rpc_call('status')['honk_installed']=='no' and rpc_call('status')['ready'],'optional absent Honk reported accurately')
+    check(rpc_call('force_honk')['code']=='component_missing' and calls()==[],'absent Honk cannot execute force operation')
+    executable(init/'honk',saved); executable(bindir/'honk-core','#!/bin/sh\nexit 0\n')
     setup()
     x=rpc_call('stop_dae')
     check(x['ok'] and x['state']['ready'] and calls()==['stop:dae'],'normal stop clears only DAE and marks ready')

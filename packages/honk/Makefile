@@ -74,6 +74,7 @@ define Package/honk/postinst
 [ -z "$${IPKG_INSTROOT}" ] || exit 0
 case "$$(uci -q get honk.config.enabled)" in
 1|on|true|yes|enabled) /etc/init.d/honk restart ;;
+*) /etc/init.d/honk disable ;;
 esac
 exit 0
 endef

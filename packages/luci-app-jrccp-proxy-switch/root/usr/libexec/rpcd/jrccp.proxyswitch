@@ -9,6 +9,7 @@ FLOCK=/usr/bin/util-linux-flock
 TIMEOUT=/usr/bin/timeout
 OPLOCK=/var/lock/jrccp-proxy-stop-control.lock
 INITDIR=/etc/init.d
+BINDIR=/usr/bin
 NS=/var/run/netns/daens
 LINK=/sys/class/net/dae0
 MWAN=/var/run/jrccp-mwan3.active
@@ -24,6 +25,12 @@ registered() {
     # procd's exact empty named service response. Any other JSON is fail-closed.
     v="$(printf '%s' "$v" | tr -d '[:space:]')"
     case "$v" in '{}' ) echo no;; \{*\} ) echo yes;; *) echo unknown;; esac
+}
+installed() {
+    case "$1" in dae) binary=dae;; honk) binary=honk-core;; *) echo unknown; return;; esac
+    if [ -x "$BINDIR/$binary" ] && [ -x "$INITDIR/$1" ]; then echo yes
+    elif [ ! -e "$BINDIR/$binary" ] && [ ! -e "$INITDIR/$1" ]; then echo no
+    else echo unknown; fi
 }
 autostart() {
     if "$INITDIR/$1" enabled >/dev/null 2>&1; then echo yes; else echo no; fi
@@ -57,7 +64,7 @@ snapshot() {
 }
 status() {
     snapshot
-    printf '{"dae_count":%s,"honk_count":%s,"legacy_count":%s,"dae_registered":"%s","honk_registered":"%s","dae_autostart":"%s","honk_autostart":"%s","dae_permit":"%s","honk_permit":"%s","corelock":"%s","residue":%s,"mwan":%s,"ready":%s,"offload_helper":%s,"offload_policy":"%s"}\n' "$d" "$h" "$l" "$dr" "$hr" "$(autostart dae)" "$(autostart honk)" "$(permit dae)" "$(permit honk)" "$lock" "$residue" "$mwan" "$ready" "$offload_helper" "$offload_policy"
+    printf '{"dae_installed":"%s","honk_installed":"%s","dae_count":%s,"honk_count":%s,"legacy_count":%s,"dae_registered":"%s","honk_registered":"%s","dae_autostart":"%s","honk_autostart":"%s","dae_permit":"%s","honk_permit":"%s","corelock":"%s","residue":%s,"mwan":%s,"ready":%s,"offload_helper":%s,"offload_policy":"%s"}\n' "$(installed dae)" "$(installed honk)" "$d" "$h" "$l" "$dr" "$hr" "$(autostart dae)" "$(autostart honk)" "$(permit dae)" "$(permit honk)" "$lock" "$residue" "$mwan" "$ready" "$offload_helper" "$offload_policy"
 }
 reply() { printf '{"ok":%s,"code":"%s","state":' "$1" "$2"; status; printf '}\n'; }
 waitgone() {

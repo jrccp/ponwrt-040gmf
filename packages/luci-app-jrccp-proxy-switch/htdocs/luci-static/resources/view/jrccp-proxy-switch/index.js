@@ -31,7 +31,7 @@ return view.extend({
         function draw(s) {
             current=s||{};
             var data=[['DAE（Daede 管理）',current.dae_count,current.dae_registered,current.dae_permit,current.dae_autostart],
-                      ['Honk',current.honk_count,current.honk_registered,current.honk_permit,current.honk_autostart]];
+                      ['Honk'+(current.honk_installed==='no'?'（未安装，需同批 APK）':current.honk_installed==='unknown'?'（安装状态未知）':''),current.honk_count,current.honk_registered,current.honk_permit,current.honk_autostart]];
             dom.content(rows,data.map(function(r){
                 return E('tr',{'class':'tr'},[E('td',{'class':'td'},r[0]),E('td',{'class':'td'},count(r[1])),
                     E('td',{'class':'td'},yn(r[2])), E('td',{'class':'td'},yn(r[3])),E('td',{'class':'td'},yn(r[4]))]);
@@ -39,7 +39,7 @@ return view.extend({
             var lock=current.corelock==='free'?'空闲':current.corelock==='busy'?'占用':'未知';
             var residue=current.residue===true?'发现 daens/dae0 残留':current.residue===false?'未发现已知残留':'未知';
             var policy=current.offload_policy==='blocked'?'代理保护标记存在（应禁止流卸载，实际状态需实测）':current.offload_policy==='normal'?'保护标记不存在，按原防火墙加速配置（不等同于 NPU 实际卸载）':'未知';
-            var ready=current.ready===true?'两个核心已停止、共享锁空闲，未发现已知残留。可到目标核心管理页手动启动。':'尚未满足安全切换条件。不要启动另一个核心。';
+            var ready=current.ready===true?'两个核心已停止、共享锁空闲，未发现已知残留。可到已安装的目标核心管理页手动启动；Honk 未安装时需先安装同批签名 APK。':'尚未满足安全切换条件。不要启动另一个核心。';
             dom.content(summary, [
                 E('p',{},'共享锁：'+lock+'；遗留 daed 进程：'+count(current.legacy_count)+'；'+residue+'；MWAN3 活动标记：'+(current.mwan===true?'是':current.mwan===false?'否':'未知')),
                 E('p',{},'直连硬件加速策略：'+policy+'；恢复组件：'+(current.offload_helper===true?'可用':current.offload_helper===false?'缺失':'未知')),
