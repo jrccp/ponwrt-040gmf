@@ -365,8 +365,17 @@ jobs:
           p.write_text('\n'.join(lines)+'\n')
           print('Single board selected:',board,'; excluded:',','.join(x for x in boards if x!=board))
           SINGLE_040_PROFILE
-          APP_CORE='kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload honk luci-app-honk adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables airoha-pon-debug luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          APP_CORE='kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload honk luci-app-honk adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          # Capacity recovery R2: only offline-install diagnostics/storage. All USB/IP and PON cores stay embedded.
+          SIZE_OPTIONAL='nano htop openssh-sftp-server bpftool-minimal kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras kmod-fs-vfat kmod-fs-exfat kmod-scsi-core kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 airoha-pon-debug tcpdump libpcap'
           APP_OPTIONAL='kmod-crypto-hw-eip93 luci-app-oaf appfilter kmod-oaf luci-app-omcproxy luci-app-ddns-go ddns-go lucky luci-app-lucky luci-i18n-lucky-zh-cn p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn'
+          APP_OPTIONAL="$APP_OPTIONAL $SIZE_OPTIONAL"
+          # Native Nokia profile otherwise re-adds storage at image creation even when CONFIG_PACKAGE=m.
+          # OpenONU include/image.mk Device/Build merges negative DEVICE_EXTRA_PACKAGES (same native mechanism).
+          size_device_key=CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7583_DEVICE_nokia_xg-040g-mf-ubi
+          grep -Fx "$size_device_key=\"\"" .config
+          sed -i "/^${size_device_key}=/d" .config
+          printf '%s="%s"\n' "$size_device_key" '-kmod-usb-storage -kmod-usb-storage-uas -kmod-fs-vfat -kmod-fs-exfat' >> .config
           APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater luci-theme-openonu xray-core xray-tproxy tailscale dae-geoip dae-geosite'
           for pkg in $APP_CORE $APP_OPTIONAL $APP_EXCLUDED; do
             sed -i "/^CONFIG_PACKAGE_${pkg}=/d; /^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
@@ -390,6 +399,7 @@ jobs:
           python3 ../scripts/prepare-openonu-btf-rebuild.py --configure .config
           make defconfig
           python3 ../scripts/prepare-openonu-btf-rebuild.py --check-config .config
+          grep -Fx "$size_device_key=\"-kmod-usb-storage -kmod-usb-storage-uas -kmod-fs-vfat -kmod-fs-exfat\"" .config
           # Exact gates with complete diagnostics (do not stop at the first missing package).
           bad=0
           for pkg in $USB_WIFI_CORE $APP_CORE; do
@@ -797,9 +807,22 @@ jobs:
           if grep -Ei 'fiberhome_hg(5380|5580)a|airoha_an7583-evb-multievb' ../CORE-FIT.txt; then exit 1; fi
           size="$(stat -c %s "${images[0]}")"
           test "$size" -gt 0
-          test "$size" -le $((60 * 1024 * 1024))
           manifests=("$out"/*.manifest)
           test "${#manifests[@]}" -eq 1
+          cp "${manifests[0]}" ../FIT-BUILD-MANIFEST.txt
+          # Save genuine FIT component/stat sizes BEFORE the unchanged 60 MiB gate, even when it fails.
+          python3 - "$size" ../CORE-FIT.txt <<'FIT_SIZE' | tee ../FIT-SIZE.txt
+          import re, sys
+          from pathlib import Path
+          total = int(sys.argv[1]); lim = 60 * 1024 * 1024
+          data = Path(sys.argv[2]).read_text()
+          parts = re.findall(r'(?m)^ Image \d+ \(([^)]+)\)[\s\S]*?^  Data Size:\s+(\d+) Bytes', data)
+          assert len(parts) == 3 and {re.split('[-@]', n, maxsplit=1)[0] for n, _ in parts} == {'kernel', 'fdt', 'rootfs'}, parts
+          component_bytes = sum(int(v) for _, v in parts)
+          for name, value in parts: print(f'{name}_bytes={value}')
+          print(f'fit_bytes={total}\ncomponent_bytes={component_bytes}\nfit_overhead_bytes={total-component_bytes}\nlimit_bytes={lim}\nremaining_bytes={lim-total}')
+          FIT_SIZE
+          test "$size" -le $((60 * 1024 * 1024))
           for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
             awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
           done
@@ -1050,6 +1073,26 @@ jobs:
           for pkg in luci-app-oaf appfilter kmod-oaf luci-app-omcproxy daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
           # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
           while read -r pkg; do awk -v p="$pkg" '$1==p{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done < ../FORMAL-CORE-PACKAGES.txt
+          # Every capacity-moved package remains m, not built into the actual FIT, and has one same-build APK.
+          # libpcap's native ABI name is libpcap1 (package/libs/libpcap/Makefile ABI_VERSION:=1).
+          for pkg in nano htop openssh-sftp-server bpftool-minimal kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras kmod-fs-vfat kmod-fs-exfat kmod-scsi-core kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 airoha-pon-debug tcpdump libpcap; do
+            grep -Fx "CONFIG_PACKAGE_${pkg}=m" .config
+            case "$pkg" in libpcap) binary_pkg=libpcap1;; *) binary_pkg="$pkg";; esac
+            if awk -v p="$binary_pkg" '$1==p{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then echo "SIZE OPTIONAL UNEXPECTEDLY INSTALLED: $binary_pkg"; exit 1; fi
+            test "$(find bin -type f -name "$binary_pkg-[0-9]*.apk" | wc -l)" -eq 1
+            printf '%s %s same-build-APK-only\n' "$pkg" "$binary_pkg"
+          done | tee ../FORMAL-SIZE-OPTIONAL.txt
+          # Native optional PON diagnostics menu only appears when its executable is installed.
+          python3 - "$root" <<'PON_OPTIONAL_UI'
+          import json, sys
+          from pathlib import Path
+          r=Path(sys.argv[1]); menu=json.loads((r/'usr/share/luci/menu.d/luci-app-pon.json').read_text())
+          for item in ('status','config','hardware'):
+              assert 'admin/network/pon/'+item in menu, item
+          assert menu['admin/network/pon/diagnostics']['depends']['fs']['/usr/libexec/airoha-pon-debug']=='executable'
+          assert not (r/'usr/libexec/airoha-pon-debug').exists()
+          assert (r/'usr/sbin/ponctl').exists() and (r/'etc/init.d/pon').exists()
+          PON_OPTIONAL_UI
           python3 ../scripts/audit-openonu-040-root.py "$root" ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-OPENONU-WEB.txt
           python3 ../scripts/audit-openonu-management.py "$root" ../FORMAL-IMAGE-PACKAGES.txt >> ../FORMAL-OPENONU-WEB.txt
           python3 ../scripts/test-openonu-runtime-smoke.py "$root" | tee -a ../FORMAL-OPENONU-WEB.txt
@@ -1115,7 +1158,7 @@ jobs:
               print('PASS actual ELF __param xgpon_stock_bwmap int 0644 default=-1')
           PON_PARAM_ELF
           sha256sum "$module" package/pon/airoha-xpon/src/airoha-xpon-xgpon.c >> ../FORMAL-OPENONU-WEB.txt
-          for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 tcpdump luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables airoha-pon-debug; do
+          for pkg in luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables; do
             awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           done
           for pkg in kmod-crypto-hw-eip93 luci-app-ddns-go ddns-go lucky luci-app-lucky luci-i18n-lucky-zh-cn p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
@@ -1238,7 +1281,7 @@ jobs:
             sha256sum "$root/usr/libexec/$f" >> ../FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
           done
           test -n "$(find bin -type f -name packages.adb -print -quit)"
-          printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
+          printf 'OpenONU stable candidate FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast, PON capture diagnostics, extra shell/diagnostic tools and USB mass-storage/UAS/VFAT/exFAT same-build optional only.\n' "$size" > ../image-content.txt
 
       - name: Preserve final audit records on failure (no flashable image)
         if: failure()
@@ -1247,6 +1290,13 @@ jobs:
           name: openonu-btf-npu-audit-failure-${{ github.run_attempt }}
           path: |
             CORE-FIT.txt
+            FIT-SIZE.txt
+            FIT-BUILD-MANIFEST.txt
+            FORMAL-SIZE-OPTIONAL.txt
+            FORMAL-CORE-PACKAGES.txt
+            FORMAL-OPTIONAL-PACKAGES.txt
+            FORMAL-EXCLUDED-PACKAGES.txt
+            FORMAL-DEFCONFIG.txt
             CORE-ELF-SECTIONS.txt
             CORE-USB-SERDES.txt
             CORE-USB-WIFI.txt
@@ -1277,7 +1327,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp docs/openonu-r2-build-contract.md FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
