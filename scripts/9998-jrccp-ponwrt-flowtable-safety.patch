@@ -1,0 +1,64 @@
+Subject: [PATCH] PonWrt firewall4: preserve native flowtables while excluding tunnels, marks and routed multicast
+
+Derived against PonWrt 22ef18f93797d21144bf9d47aac69e314372ee30 and firewall4 3722eadc088c3ab81389596ca9796112b436583a after both native patches.
+No defaults changes, no OpenONU package or driver changes.
+
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -612,14 +612,22 @@
+ 						? resolve_lower_devices(devstatus, device.device, use_prefix)
+ 						: use_prefix ? [ device.device ] : []));
+ 
+-		devices = sort(uniq(devices));
++		// Keep software tunnel devices out of PPE flowtables.
++		devices = sort(uniq(filter(devices, d => !match(d, /^(tun|utun|tap|dae)[0-9*]*$/))));
+ 
+ 		// the same devices serve a hardware flowtable: the software path
+ 		// takes the flows the hardware does not
+ 		if (this.default_option("flow_offloading_hw") &&
+ 		    length(devices) && !nft_try_hw_offload(devices)) {
+-			this.warn('Hardware flow offloading unavailable, falling back to software offloading');
+-			this.state.defaults.flow_offloading_hw = false;
++			let hw_devices = filter(devices,
++				device => nft_try_hw_offload([device]));
++
++			if (length(hw_devices) && nft_try_hw_offload(hw_devices)) {
++				devices = hw_devices;
++			} else {
++				this.warn('Hardware flow offloading unavailable, falling back to software offloading');
++				this.state.defaults.flow_offloading_hw = false;
++			}
+ 		}
+ 
+ 		return devices;
+@@ -676,7 +684,8 @@
+ 			dir.close();
+ 		}
+ 
+-		return sort(uniq(bridge_devs));
++		// Bridge ports are discovered independently; do not reintroduce tunnels.
++		return sort(uniq(filter(bridge_devs, d => !match(d, /^(tun|utun|tap|dae)[0-9*]*$/))));
+ 	},
+ 
+ 	read_state: function() {
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -138,7 +138,8 @@
+ 		type filter hook forward priority filter; policy {{ fw4.forward_policy(true) }};
+ 
+ {% if (length(flowtable_devices) > 0): %}
+-		meta l4proto { tcp, udp } flow offload @ft;
++		meta nfproto ipv4 meta l4proto { tcp, udp } ip daddr != 224.0.0.0/4 meta mark & 0x1 != 0x1 meta mark != 0xff flow offload @ft;
++		meta nfproto ipv6 meta l4proto { tcp, udp } ip6 daddr != ff00::/8 meta mark & 0x1 != 0x1 meta mark != 0xff flow offload @ft;
+ {% endif %}
+ {% fw4.includes('chain-prepend', 'forward') %}
+ 		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle forwarded flows"
+@@ -510,7 +511,7 @@
+ 
+ 	chain forward {
+ 		type filter hook forward priority filter; policy accept;
+-		meta l4proto { tcp, udp } flow offload @fb;
++		meta l4proto { tcp, udp } meta mark & 0x1 != 0x1 meta mark != 0xff flow offload @fb;
+ 	}
+ }
+ {% endif %}
