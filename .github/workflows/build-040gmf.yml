@@ -45,18 +45,16 @@ env:
   UBOOT_FIP_SHA256: f9516ac66d899ddffcf0392a614e60274f407aa4cb8aec5dc7b2ae8be9cfc5c4
 
 jobs:
-  stage1:
+  plan:
     if: github.ref == 'refs/heads/040gmf-r77-btf-npu-20261225'
-    name: 第 1 段：准备 + 编译
+    name: Verify independent build and exact resume cache
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 10
     outputs:
-      done: ${{ steps.make.outputs.done }}
-      tree_key: ponwrt-r77-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
+      resume: ${{ steps.selection.outputs.resume }}
+      tree_key: ${{ steps.selection.outputs.tree_key }}
     steps:
-      - name: 检出本仓库
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Verify OpenONU completion before independent PonWrt build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,6 +71,50 @@ jobs:
             jq -e '.head_branch=="040mf-openonu-lts-btf-npu-20261225" and .status=="completed" and .conclusion=="success" and .path==".github/workflows/audit-openonu-040mf-final.yml"' /tmp/openonu-final-confirmed.json
           fi
           echo 'OpenONU requested build and final audit completed; independent PonWrt may now compile.'
+
+      - name: Test strict FIT index resolver
+        run: python3 scripts/test-ponwrt-fit-index.py
+
+      - name: Select new build or verified exact cache
+        id: selection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          request=docs/ponwrt-build-request.json
+          jq -e 'type=="object" and ((has("resume_tree_key")|not) or (.resume_tree_key|type=="string"))' "$request"
+          key="$(jq -r '.resume_tree_key // ""' "$request")"
+          if [ -z "$key" ]; then
+            jq -e 'has("resume_tree_key")|not' "$request"
+            echo 'resume=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # This recovery is intentionally restricted to the known compiled PonWrt tree.
+          test "$key" = 'ponwrt-r77-btf-npu-tree-51701919815-1-s1'
+          test "$(jq -er '.resume_source_run_id' "$request")" = 51701919815
+          test "$(jq -er '.resume_source_commit' "$request")" = 2517f5d762e38fcb55e9a164cfddb73ef7061907
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51701919815" > /tmp/ponwrt-resume-run.json
+          jq -e '.id==51701919815 and .run_attempt==1 and .head_branch=="040gmf-r77-btf-npu-20261225" and .head_sha=="2517f5d762e38fcb55e9a164cfddb73ef7061907" and .path==".github/workflows/build-040gmf.yml" and .status=="completed" and .conclusion=="failure"' /tmp/ponwrt-resume-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51701919815/attempts/1/jobs" > /tmp/ponwrt-resume-jobs.json
+          jq -e '([.jobs[]|select(.name=="第 1 段：准备 + 编译" and .status=="completed" and .conclusion=="success")]|length)==1 and ([.jobs[]|select(.name=="第 2 段：接着编译" and .conclusion=="skipped")]|length)==1 and ([.jobs[]|select(.id==159897449387 and .conclusion=="failure")]|length)==1' /tmp/ponwrt-resume-jobs.json
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$GITHUB_REF" -f key="$key" > /tmp/ponwrt-resume-cache.json
+          jq -e --arg key "$key" --arg ref "$GITHUB_REF" '([.actions_caches[]|select(.key==$key and .ref==$ref and .size_in_bytes>0)]|length)==1' /tmp/ponwrt-resume-cache.json
+          echo "resume=true" >> "$GITHUB_OUTPUT"
+          echo "tree_key=$key" >> "$GITHUB_OUTPUT"
+          echo "Verified exact completed stage1 cache: $key; stage1/2 compile jobs will be skipped; no fallback build on miss."
+
+  stage1:
+    needs: plan
+    if: needs.plan.outputs.resume == 'false'
+    name: 第 1 段：准备 + 编译
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.make.outputs.done }}
+      tree_key: ponwrt-r77-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
 
       - name: 清理磁盘空间
         run: |
@@ -628,8 +670,8 @@ jobs:
 
   stage3:
     name: 第 3 段：编完、瘦身、自检、上传
-    needs: [stage1, stage2]
-    if: always() && needs.stage1.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')
+    needs: [plan, stage1, stage2]
+    if: always() && needs.plan.result == 'success' && ((needs.plan.outputs.resume == 'true' && needs.stage1.result == 'skipped' && needs.stage2.result == 'skipped') || (needs.plan.outputs.resume == 'false' && needs.stage1.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')))
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
@@ -668,6 +710,7 @@ jobs:
           llvm-strip --version | head -n1
 
       - name: 取出上一段的编译进度
+        id: restore_tree
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -676,8 +719,18 @@ jobs:
             !openwrt/tmp/go-build
             !openwrt/logs
             geodata-sha256.txt
-          key: ${{ needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
+          key: ${{ needs.plan.outputs.tree_key || needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
+
+      - name: Require exact restore (no fresh fallback)
+        env:
+          CACHE_HIT: ${{ steps.restore_tree.outputs.cache-hit }}
+        run: |
+          set -Eeuo pipefail
+          test "$CACHE_HIT" = true
+          test -s openwrt/.config
+          test -s geodata-sha256.txt
+          echo 'Exact independent PonWrt compile tree restored.'
 
       - name: 看一下取出来的目录
         run: |
@@ -788,7 +841,7 @@ jobs:
           grep -Fx 'CONFIG_NET_NS=y' "${cfg[0]}"
           grep -Fx 'CONFIG_NAMESPACES=y' "${cfg[0]}"
           # Extract the actual FIT filesystem payload, never substitute a staging target.
-          fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
+          fit_rootfs_index="$(python3 ../scripts/ponwrt-fit-index.py ../CORE-FIT.txt rootfs)"
           test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
           dumpimage -T flat_dt -p "$fit_rootfs_index" -o "$RUNNER_TEMP/040-rootfs.squashfs" "${images[0]}"
           # Verify the device node in the image without trying to mknod it on the runner.
@@ -1021,16 +1074,16 @@ jobs:
           make package/index
           kernel_dir="${cfg[0]%/.config}"
           test -s "$kernel_dir/.jrccp-ponwrt-base-btf.sha256"
-          fit_kernel_index="$(awk '/^[[:space:]]*Image [0-9]+ \\(kernel[-@]/ {print $2}' ../CORE-FIT.txt)"
+          fit_kernel_index="$(python3 ../scripts/ponwrt-fit-index.py ../CORE-FIT.txt kernel)"
           test "$(printf '%s\n' "$fit_kernel_index" | grep -cE '^[0-9]+$')" = 1
           dumpimage -T flat_dt -p "$fit_kernel_index" -o "$RUNNER_TEMP/ponwrt-final-kernel.gz" "${images[0]}"
           python3 ../scripts/ponwrt-btf-gate.py release --vmlinux "$kernel_dir/vmlinux" --witness "$kernel_dir/.jrccp-ponwrt-base-btf.sha256" --fit-kernel-gzip "$RUNNER_TEMP/ponwrt-final-kernel.gz" --rootfs "$root" --build-dir build_dir --apk "$apk" --apk-dir bin 2>&1 | tee ../FORMAL-PONWRT-BTF.txt
-          fit_dtb_index="$(awk '/^[[:space:]]*Image [0-9]+ \\(fdt[-@]/ {print $2}' ../CORE-FIT.txt)"
+          fit_dtb_index="$(python3 ../scripts/ponwrt-fit-index.py ../CORE-FIT.txt fdt)"
           test "$(printf '%s\n' "$fit_dtb_index" | grep -cE '^[0-9]+$')" = 1
           dumpimage -T flat_dt -p "$fit_dtb_index" -o "$RUNNER_TEMP/ponwrt-final-board.dtb" "${images[0]}"
           cp "${cfg[0]}" ../FORMAL-PONWRT-KERNEL.config
           python3 ../scripts/audit-ponwrt-040-native.py --rootfs "$root" --manifest ../FORMAL-IMAGE-PACKAGES.txt --kernel-config ../FORMAL-PONWRT-KERNEL.config --dtb "$RUNNER_TEMP/ponwrt-final-board.dtb" | tee ../FORMAL-PONWRT-UPSTREAM-SUPPLEMENT.txt
-          awk '$1=="kernel" && $2 ~ /^6\\.18\\.67/{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+          awk '$1=="kernel"{count++;if($2 ~ /^6[.]18[.]67([~+-]|$)/) good++}END{exit !(count==1&&good==1)}' ../FORMAL-IMAGE-PACKAGES.txt
           test -n "$(find bin -type f -name packages.adb -print -quit)"
           printf 'Formal FIT bytes: %s\nCore apps, per-device USB/IP, opt-in multi-dial/MWAN3 and Wi-Fi included; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
 
