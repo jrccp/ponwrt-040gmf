@@ -66,13 +66,17 @@ jobs:
           source_job=160351597798
           failed_job=160441271706
           cache_key=ponwrt-r77-reset-r3-tree-51865932783-1-s1
-          jq -e '.revision==6 and .incremental_vantage==true and .validation_retry_of==51895330328 and .baseline_commit=="fc15d231861e0e10964e2590eb158ccb69d6271b" and .resume_source_run_id==51865932783 and .resume_tree_key=="ponwrt-r77-reset-r3-tree-51865932783-1-s1"' docs/ponwrt-build-request.json
+          jq -e '.revision==7 and .incremental_vantage==true and .validation_retry_of==51895573401 and .baseline_commit=="fc15d231861e0e10964e2590eb158ccb69d6271b" and .resume_source_run_id==51865932783 and .resume_tree_key=="ponwrt-r77-reset-r3-tree-51865932783-1-s1"' docs/ponwrt-build-request.json
           git fetch --depth 1 origin "$source_commit"
           # The only intervening revision failed GitHub YAML validation before
           # any job/cache/build ran. Prove both parent links and its zero jobs.
           previous=cb9dd4c00de98cc52f62e5310443131edff397aa
-          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" | jq -e --arg c "$previous" '(.parents|length)==1 and .parents[0].sha==$c'
+          retry=006d0b825a2b7b1baaf999590101555b5098448a
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" | jq -e --arg c "$retry" '(.parents|length)==1 and .parents[0].sha==$c'
+          gh api "repos/$GITHUB_REPOSITORY/commits/$retry" | jq -e --arg c "$previous" '(.parents|length)==1 and .parents[0].sha==$c'
           gh api "repos/$GITHUB_REPOSITORY/commits/$previous" | jq -e --arg c "$source_commit" '(.parents|length)==1 and .parents[0].sha==$c'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51895573401" | jq -e --arg c "$retry" '.head_sha==$c and .head_branch=="040gmf-r77-r2-20261226" and .status=="completed" and .conclusion=="failure"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51895573401/jobs" | jq -e '([.jobs[]|select(.id==160446825856 and .conclusion=="failure")]|length)==1 and ([.jobs[]|select(.conclusion=="skipped")]|length)==3 and (.jobs|length)==4'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/51895330328" | jq -e --arg c "$previous" '.head_sha==$c and .head_branch=="040gmf-r77-r2-20261226" and .status=="completed" and .conclusion=="failure"'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/51895330328/jobs" | jq -e '.total_count==0 and (.jobs|length)==0'
           git diff --name-only "$source_commit" HEAD | LC_ALL=C sort > /tmp/changed.txt
@@ -86,11 +90,11 @@ jobs:
           jq -e --argjson id "$source_job" '[.jobs[]|select(.id==$id and .status=="completed" and .conclusion=="success" and any(.steps[]; (.name|contains("保存编译进度")) and .conclusion=="success"))]|length==1' /tmp/source-jobs.json
           jq -e --argjson id "$failed_job" '[.jobs[]|select(.id==$id and .name=="第 3 段：编完、瘦身、自检、上传" and .conclusion=="failure" and any(.steps[]; .name=="编译（第 3 段：编完）" and .conclusion=="success"))]|length==1' /tmp/source-jobs.json
           jq -e '[.jobs[]|select(.name=="第 2 段：接着编译" and .conclusion=="skipped")]|length==1' /tmp/source-jobs.json
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$source_job/logs" > /tmp/source-build.log
-          grep -F 'make 返回 0' /tmp/source-build.log
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$failed_job/logs" > /tmp/source-final.log
-          grep -F 'audit-ponwrt-management.py' /tmp/source-final.log
-          grep -F "AssertionError: ('adguardhome', [])" /tmp/source-final.log
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$source_job/logs" > /tmp/source-build.log
+          grep -aFq 'make 返回 0' /tmp/source-build.log
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$failed_job/logs" > /tmp/source-final.log
+          grep -aFq 'audit-ponwrt-management.py' /tmp/source-final.log
+          grep -aFq "AssertionError: ('adguardhome', [])" /tmp/source-final.log
           gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$GITHUB_REF" -f key="$cache_key" > /tmp/source-caches.json
           jq -e --arg key "$cache_key" --arg ref "$GITHUB_REF" '([.actions_caches[]|select(.id==12769145218 and .key==$key and .ref==$ref and .size_in_bytes==7085119709)]|length)==1' /tmp/source-caches.json
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_run/artifacts" > /tmp/source-artifacts.json
