@@ -66,12 +66,15 @@ jobs:
           source_job=160351597798
           failed_job=160441271706
           cache_key=ponwrt-r77-reset-r3-tree-51865932783-1-s1
-          jq -e '.revision==5 and .incremental_vantage==true and .baseline_commit=="fc15d231861e0e10964e2590eb158ccb69d6271b" and .resume_source_run_id==51865932783 and .resume_tree_key=="ponwrt-r77-reset-r3-tree-51865932783-1-s1"' docs/ponwrt-build-request.json
+          jq -e '.revision==6 and .incremental_vantage==true and .validation_retry_of==51895330328 and .baseline_commit=="fc15d231861e0e10964e2590eb158ccb69d6271b" and .resume_source_run_id==51865932783 and .resume_tree_key=="ponwrt-r77-reset-r3-tree-51865932783-1-s1"' docs/ponwrt-build-request.json
           git fetch --depth 1 origin "$source_commit"
-          test "$(git rev-parse HEAD^)" = "$source_commit" || {
-            # checkout may be shallow; compare via GitHub commit API instead.
-            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" | jq -e --arg c "$source_commit" '(.parents|length)==1 and .parents[0].sha==$c'
-          }
+          # The only intervening revision failed GitHub YAML validation before
+          # any job/cache/build ran. Prove both parent links and its zero jobs.
+          previous=cb9dd4c00de98cc52f62e5310443131edff397aa
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" | jq -e --arg c "$previous" '(.parents|length)==1 and .parents[0].sha==$c'
+          gh api "repos/$GITHUB_REPOSITORY/commits/$previous" | jq -e --arg c "$source_commit" '(.parents|length)==1 and .parents[0].sha==$c'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51895330328" | jq -e --arg c "$previous" '.head_sha==$c and .head_branch=="040gmf-r77-r2-20261226" and .status=="completed" and .conclusion=="failure"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51895330328/jobs" | jq -e '.total_count==0 and (.jobs|length)==0'
           git diff --name-only "$source_commit" HEAD | LC_ALL=C sort > /tmp/changed.txt
           printf '%s\n' .github/workflows/build-040gmf.yml docs/ponwrt-build-request.json scripts/audit-ponwrt-luci-i18n.py scripts/audit-ponwrt-management.py scripts/test-ponwrt-luci-i18n.py scripts/test-ponwrt-runtime-smoke.py scripts/prepare-ponwrt-vantage-leak.py scripts/ponwrt-vantage-apk-delta.py scripts/ponwrt-vantage-incremental-repack.sh scripts/test-ponwrt-vantage-wireless-harness.py scripts/test-ponwrt-vantage-rpcd.sh | LC_ALL=C sort > /tmp/allowed.txt
           test -s /tmp/changed.txt
@@ -839,6 +842,8 @@ jobs:
           fi
 
       - name: 核心 UBI 审计与同批离线包验收
+        env:
+          RESUME_MODE: ${{ needs.plan.outputs.resume }}
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Final image gate line ${LINENO}, exit ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
@@ -1074,7 +1079,7 @@ jobs:
           apk="$PWD/staging_dir/host/bin/apk"
           test -x "$apk"
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
-          if [ "${{ needs.plan.outputs.resume }}" = true ]; then
+          if [ "${RESUME_MODE}" = true ]; then
             python3 - "$RUNNER_TEMP/source-audit/FORMAL-IMAGE-PACKAGES.txt" ../FORMAL-IMAGE-PACKAGES.txt <<'MANIFEST_DELTA'
           import sys
           def read(p):return {x.split()[0]:x.split()[1] for x in open(p) if len(x.split())>=2}
@@ -1191,7 +1196,7 @@ jobs:
           KMOD_ABI_GATE
           grep -Fx 'CONFIG_USE_APK=y' .config
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
-          if [ "${{ needs.plan.outputs.resume }}" != true ]; then make package/index; fi
+          if [ "${RESUME_MODE}" != true ]; then make package/index; fi
           kernel_dir="${cfg[0]%/.config}"
           test -s "$kernel_dir/.jrccp-ponwrt-base-btf.sha256"
           fit_kernel_index="$(python3 ../scripts/ponwrt-fit-index.py ../CORE-FIT.txt kernel)"
