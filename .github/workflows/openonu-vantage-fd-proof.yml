@@ -1,0 +1,47 @@
+name: OpenONU isolated Vantage FD fixture proof (no firmware build or upload)
+on:
+  push:
+    branches: [040mf-openonu-vantage-fd-proof-20261226]
+    paths: ['.github/workflows/openonu-vantage-fd-proof.yml','scripts/test-openonu-vantage-fd.sh']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install isolated ARM64 test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static u-boot-tools squashfs-tools
+      - name: Download exact previously audited ITB only as fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/vantage-proof"
+          gh run download 51883759131 --repo "$GITHUB_REPOSITORY" --name openonu-btf-npu-candidate-firmware --dir "$RUNNER_TEMP/vantage-proof"
+          shopt -s nullglob
+          fw=("$RUNNER_TEMP/vantage-proof"/*.itb)
+          test "${#fw[@]}" -eq 1
+          printf '%s  %s\n' f1c66bd0fafab864dde2bf3cb2ff60df860fda04110b1486eabade0201541244 "${fw[0]}" | sha256sum -c
+          dumpimage -T flat_dt -p 2 -o "$RUNNER_TEMP/vantage-proof/rootfs.squashfs" "${fw[0]}"
+          printf '%s  %s\n' f20c78a2c11330ad4329aadbb67d4f590345b290 "$RUNNER_TEMP/vantage-proof/rootfs.squashfs" | sha1sum -c
+          unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/vantage-proof/root" "$RUNNER_TEMP/vantage-proof/rootfs.squashfs" dev/console
+          python3 - "$RUNNER_TEMP/vantage-proof/root/usr/share/rpcd/ucode/luci.vantage" <<'PY'
+          import hashlib,pathlib,sys
+          p=pathlib.Path(sys.argv[1]);s=p.read_text()
+          assert hashlib.sha256(s.encode()).hexdigest()=='075f861a579bd1511852b210e788f44aafc5b78cfc5e55b4eb5194677b4c7a52'
+          old="\t\t\tlet reply = connect()?.call('network.wireless', 'status');\n"
+          new="\t\t\t// rpcd keeps this VM alive across dashboard polls.\n\t\t\tconst conn = connect();\n\t\t\tlet reply = conn?.call('network.wireless', 'status');\n\t\t\tconn?.disconnect();\n\n"
+          assert s.count(old)==1
+          s=s.replace(old,new,1)
+          assert hashlib.sha256(s.encode()).hexdigest()=='21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e'
+          p.write_text(s)
+          print('PASS old FIT and scratch-only upstream #343 hunk hash; no firmware output')
+          PY
+      - name: Test real isolated ARM64 persistent rpcd and ubusd sockets
+        run: |
+          bash scripts/test-openonu-vantage-fd.sh "$RUNNER_TEMP/vantage-proof/root"
