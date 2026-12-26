@@ -33,10 +33,18 @@ subprocess.run(['node','tests/test_view.js'],cwd=mp,check=True)
 # editing is intentionally read-only while the managed policy exists; users can inspect it, not silently diverge.
 import json
 lm=root/'feeds/luci/applications/luci-app-mwan3'
-# Mark patched native LuCI package as a distinct release, keeping its exact
-# upstream source version; do not modify package/translation source pins.
+# Match the pinned native LuCI checkout in both metadata DUMP and the actual APK.
+# luci.mk intentionally substitutes "x" for PKG_SRC_VERSION during DUMP.
+# Pin the exact checkout version, not an arbitrary placeholder or a new source.
+from datetime import datetime, timezone
+luci_pin='5ee584a3bab1e8766c1adc9e0aae260ee766584d'
+assert subprocess.check_output(['git','-C',str(root/'feeds/luci'),'rev-parse','HEAD'],text=True).strip()==luci_pin
+epoch=int(subprocess.check_output(['git','-C',str(root/'feeds/luci'),'show','-s','--format=%ct','HEAD'],text=True).strip())
+stamp=datetime.fromtimestamp(epoch,timezone.utc)
+version=f'{stamp:%y.%j}.{epoch%86400:05d}~{luci_pin[:7]}'
+assert version=='26.349.10252~5ee584a',version
 mk=lm/'Makefile'
-edit(mk,'include ../../luci.mk','PKG_VERSION = $(PKG_SRC_VERSION)\nPKG_RELEASE:=2\n\ninclude ../../luci.mk')
+edit(mk,'include ../../luci.mk',f'PKG_SRC_VERSION:={version}\nPKG_VERSION:=$(PKG_SRC_VERSION)\nPKG_RELEASE:=2\n\ninclude ../../luci.mk')
 menu=lm/'root/usr/share/luci/menu.d/luci-app-mwan3.json'
 menus=json.loads(menu.read_text())
 assert set(k for k in menus if k.startswith('admin/network/mwan3/'))=={
