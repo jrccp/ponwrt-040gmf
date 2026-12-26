@@ -1,6 +1,6 @@
 {
   "luci-app-jrccp-multidial": {
-    "description": "Manage isolated additional PPPoE sessions",
+    "description": "Preview and manage isolated PPPoE sessions and native MWAN3 policies",
     "read": {
       "ubus": {
         "jrccp.multidial": [
@@ -11,6 +11,7 @@
     "write": {
       "ubus": {
         "jrccp.multidial": [
+          "preview",
           "apply"
         ]
       }

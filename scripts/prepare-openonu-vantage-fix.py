@@ -15,5 +15,5 @@ recipe=m.read_text()
 assert recipe.count('PKG_VERSION:=1.4.1\n')==1 and recipe.count('PKG_RELEASE:=1\n')==1
 assert 'PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)' in recipe
 p.write_bytes(fixed)
-m.write_text(recipe.replace('PKG_RELEASE:=1\n','PKG_RELEASE:=2\n',1))
-print('PASS exact backport of Vantage upstream 5cd698786d6ea05954f37c52282dac779933b460; only app and its translation version 1.4.1-r2')
+m.write_text(recipe.replace('PKG_RELEASE:=1\n','PKG_RELEASE:=3\n',1))
+print('PASS exact backport of Vantage upstream 5cd698786d6ea05954f37c52282dac779933b460; only app and its translation version 1.4.1-r3')

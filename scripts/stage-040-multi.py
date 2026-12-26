@@ -15,19 +15,91 @@ shutil.copytree(src,mp)
 # Preserve a fixed package declaration rather than assuming luci.mk alone scans.
 recipe=(mp/'Makefile').read_text()
 assert 'PKG_NAME:=luci-app-jrccp-multidial' in recipe
-assert 'PKG_VERSION:=0.1.0\nPKG_RELEASE:=2' in recipe
+assert 'PKG_VERSION:=0.1.0\nPKG_RELEASE:=3' in recipe
 assert '$(eval $(call BuildPackage,luci-app-jrccp-multidial))' in recipe
 backend=mp/'root/usr/libexec/rpcd/jrccp.multidial'
-edit(backend,'setopt "network.$w.defaultroute" 0 && setopt "network.$w.peerdns" 0',
-     'setopt "network.$w.defaultroute" 1 && setopt "network.$w.ip4table" 500 && setopt "network.$w.peerdns" 0')
+# R3 source already contains the table500 routing and unified view; never
+# apply the old r2 text mutations again.
+assert 'setopt "network.$w.ip4table" 500' in backend.read_text()
 backend.chmod(0o755)
 view=mp/'htdocs/luci-static/resources/view/jrccp-multidial/index.js'
-edit(view,'本插件只创建附加 IPv4 PPPoE 会话，不启用负载均衡、IPv6-PD 或单连接带宽叠加。','本页面只管理附加 IPv4 PPPoE 会话。负载均衡请在「网络 → 负载均衡 (MWAN3)」单独启用和验收。不支持 IPv6-PD 多拨或单连接带宽叠加。')
-edit(view,'负载均衡：未实现','负载均衡：在 MWAN3 单独设置')
+assert "method: 'preview'" in view.read_text()
 test=mp/'tests/test_mock.py'
-edit(test,"    assert result['jrccp_md_w2']['defaultroute']=='0'","    assert result['jrccp_md_w2']['defaultroute']=='1'\n    assert result['jrccp_md_w2']['ip4table']=='500'")
 for cmd in (['sh','-n',backend],['node','--check',view],['python3',test]): subprocess.run(cmd,check=True)
 subprocess.run(['node','tests/test_view.js'],cwd=mp,check=True)
+
+# Retain the native implementation and diagnostics, but route all native
+# configuration pages under the one JRCCP network menu. Native advanced
+# editing is intentionally read-only while the managed policy exists; users can inspect it, not silently diverge.
+import json
+lm=root/'feeds/luci/applications/luci-app-mwan3'
+# Match the pinned native LuCI checkout in both metadata DUMP and the actual APK.
+# luci.mk intentionally substitutes "x" for PKG_SRC_VERSION during DUMP.
+# Pin the exact checkout version, not an arbitrary placeholder or a new source.
+from datetime import datetime, timezone
+luci_pin='b014e845e02764842b309435002adaea60263940'
+assert subprocess.check_output(['git','-C',str(root/'feeds/luci'),'rev-parse','HEAD'],text=True).strip()==luci_pin
+epoch=int(subprocess.check_output(['git','-C',str(root/'feeds/luci'),'show','-s','--format=%ct','HEAD'],text=True).strip())
+stamp=datetime.fromtimestamp(epoch,timezone.utc)
+version=f'{stamp:%y.%j}.{epoch%86400:05d}~{luci_pin[:7]}'
+assert version=='26.356.73733~b014e84',version
+mk=lm/'Makefile'
+edit(mk,'include ../../luci.mk',f'PKG_SRC_VERSION:={version}\nPKG_VERSION:=$(PKG_SRC_VERSION)\nPKG_RELEASE:=2\n\ninclude ../../luci.mk')
+menu=lm/'root/usr/share/luci/menu.d/luci-app-mwan3.json'
+menus=json.loads(menu.read_text())
+assert set(k for k in menus if k.startswith('admin/network/mwan3/'))=={
+    'admin/network/mwan3/'+x for x in ('globals','interface','member','policy','rule','notify')}
+del menus['admin/network/mwan3']
+for k in list(menus):
+    if k.startswith('admin/network/mwan3/'):
+        menus[k.replace('admin/network/mwan3/','admin/network/jrccp-multidial/')]=menus.pop(k)
+menu.write_text(json.dumps(menus,indent=2)+'\n')
+# Do not impose new ACL rights: retain existing native ACL checks on moved
+# pages. All native configuration remains visible to authorized admins.
+for k in menus:
+    if k.startswith('admin/network/jrccp-multidial/'):
+        menus[k].setdefault('depends',{})['acl']=['luci-app-mwan3']
+menu.write_text(json.dumps(menus,indent=2)+'\n')
+# Keep native advanced editing available when no JRCCP policy exists.
+# During managed operation make all native forms read-only, keeping their
+# values visible. The server independently rejects conflicting edits.
+import re
+for page in ('globals','interface','member','policy','rule','notify'):
+    path=lm/'htdocs/luci-static/resources/view/mwan3/network'/f'{page}.js'
+    original=path.read_text()
+    assert original.count('return view.extend({')==1
+    original=original.replace("'require view';","'require view';\n'require uci as mdUci';",1)
+    original=original.replace('return view.extend({','const mdNative = {',1)
+    original,count=re.subn(r'\}\)\s*;?\s*$', '};', original)
+    assert count==1,page
+    if page=='notify':
+        assert original.count("'disabled': isReadonlyView")==1
+        original=original.replace("'disabled': isReadonlyView","'disabled': this.jrccpManaged || isReadonlyView")
+    else:
+        assert original.count('s = m.section(')==1,page
+        original=original.replace('s = m.section(', 'm.readonly = this.jrccpManaged || m.readonly;\n\t\ts = m.section(',1)
+    original+="""
+const mdLoad = mdNative.load;
+mdNative.load = async function() {
+    await mdUci.load('mwan3');
+    this.jrccpManaged = mdUci.sections('mwan3').some(function(s) {
+        return s.jrccp_owner === 'jrccp-multidial-mwan3-v1';
+    });
+    if (this.jrccpManaged) {
+        this.handleSave = null;
+        this.handleSaveApply = null;
+        this.handleReset = null;
+    }
+    return mdLoad ? mdLoad.apply(this, arguments) : undefined;
+};
+return view.extend(mdNative);
+"""
+    path.write_text(original)
+    subprocess.run(['node','--check',str(path)],check=True)
+
+subprocess.run(['node',str(Path(__file__).with_name('test-040-multi-native-view.js')),
+                str(lm/'htdocs/luci-static/resources/view/mwan3/network'),str(menu),
+                str(mp/'root/usr/share/luci/menu.d/luci-app-jrccp-multidial.json')],check=True)
 
 mw=root/'feeds/packages/net/mwan3'
 mkmw=mw/'Makefile'

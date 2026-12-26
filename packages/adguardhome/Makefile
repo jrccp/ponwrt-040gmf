@@ -14,7 +14,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=adguardhome
 PKG_VERSION:=1.0.3
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=AdGuardHome_linux_arm64-v$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/AdguardTeam/AdGuardHome/releases/download/v$(PKG_VERSION)/
@@ -76,6 +76,9 @@ define Package/adguardhome/install
 
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/adguardhome.defaults $(1)/etc/uci-defaults/adguardhome
+	$(INSTALL_BIN) ./files/jrccp-adguardhome-autostart.defaults $(1)/etc/uci-defaults/zz-jrccp-adguardhome-autostart-r2
+	$(INSTALL_DIR) $(1)/usr/libexec
+	$(INSTALL_BIN) ./files/jrccp-agh-web-status $(1)/usr/libexec/jrccp-agh-web-status
 endef
 
 $(eval $(call BuildPackage,adguardhome))

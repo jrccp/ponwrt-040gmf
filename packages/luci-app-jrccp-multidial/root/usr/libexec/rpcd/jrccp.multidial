@@ -7,6 +7,12 @@ PREFIX=jrccp_md
 owner=jrccp-multidial-v1
 cfg=/etc/config
 sysnet=/sys/class/net
+mwan_init=/etc/init.d/mwan3
+mwan_marker=/var/run/jrccp-mwan3.active
+preview_file=/var/run/jrccp-multidial-preview
+live_override=/var/run/uci
+mowner=jrccp-multidial-mwan3-v1
+stopped=0
 
 u() { uci -q "$@"; }
 sections() { u -X show "$1" | sed -n "s/^$1\.\([A-Za-z0-9_]*\)=$2$/\1/p"; }
@@ -81,9 +87,16 @@ status() {
         printf '%s{"name":"%s","source":"%s","up":%s}' "$sep" "$w" "$src" "$(online "$w")"
         sep=,
     done
-    printf '],"balancing":false}\n'
+    printf '],"balance_configured":%s,"balance_active":%s,"balancing":%s,"proxy_blocked":%s}\n' "$(configured && echo true || echo false)" "$(runtime_active && echo true || echo false)" "$(configured && runtime_active && echo true || echo false)" "$(proxy_blocked && echo true || echo false)"
 }
-fail() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
+fail() {
+    if [ "$stopped" = 1 ]; then
+        printf '{"ok":false,"error":"%s","managed_runtime_stopped":true}\n' "$1"
+    else
+        printf '{"ok":false,"error":"%s"}\n' "$1"
+    fi
+    exit 0
+}
 # Values for the batch are only passed through stdin, never exposed in process arguments.
 # UCI single-quoted syntax; reject embedded line breaks rather than permit command injection.
 quote() {
@@ -118,11 +131,187 @@ conflicts() {
     done
     return 0
 }
-pending() { [ -n "$(u changes network)" ] || [ -n "$(u changes firewall)" ]; }
+
+# One source of truth: native UCI mwan3. Adopt a pristine legacy factory
+# template only if every option name and value matches; otherwise refuse.
+mowned() { [ "$(u get "mwan3.$1.jrccp_owner")" = "$mowner" ]; }
+configured() { mowned jrccp_md_bal && [ "$(u get mwan3.jrccp_md_bal)" = policy ]; }
+runtime_active() { [ -f "$mwan_marker" ] && iptables -t mangle -S mwan3_hook >/dev/null 2>&1 && pidof mwan3track >/dev/null 2>&1; }
+runtime_stopped() { [ ! -f "$mwan_marker" ] && ! pidof mwan3rtmon mwan3track >/dev/null 2>&1 &&
+    ! iptables -t mangle -S mwan3_hook >/dev/null 2>&1 && ! ip6tables -t mangle -S mwan3_hook >/dev/null 2>&1; }
+wait_runtime() {
+    # Native procd/tracker startup may be asynchronous. Bounded wait only.
+    for attempt in 1 2 3 4 5; do
+        "$1" && return 0
+        [ "$attempt" = 5 ] || sleep 1
+    done
+    return 1
+}
+proxy_blocked() {
+    pidof dae honk-core daed >/dev/null 2>&1 ||
+        [ "$(u get dae.config.enabled)" = 1 ] ||
+        [ "$(u get honk.config.enabled)" = 1 ] ||
+        /etc/init.d/dae enabled >/dev/null 2>&1 ||
+        /etc/init.d/honk enabled >/dev/null 2>&1
+}
+factory_sections() {
+    # Native uci -X show renders named section types without quotes, scalar
+    # values single-quoted and list values as space-separated quoted items.
+    # Compare every row; extra or changed keys cannot be silently adopted.
+    expected=$(
+        j=0; ws=wan; members=
+        while [ "$j" -le 7 ]; do
+            [ "$j" = 0 ] || ws="jrccp_md_w$((j+1))"
+            printf "mwan3.%s=interface\nmwan3.%s.enabled='0'\nmwan3.%s.family='ipv4'\nmwan3.%s.initial_state='offline'\nmwan3.%s.reliability='1'\nmwan3.%s.track_ip='1.1.1.1' '9.9.9.9'\n" "$ws" "$ws" "$ws" "$ws" "$ws" "$ws"
+            printf "mwan3.dial%s=member\nmwan3.dial%s.interface='%s'\nmwan3.dial%s.metric='1'\nmwan3.dial%s.weight='1'\n" "$j" "$j" "$ws" "$j" "$j"
+            members="$members 'dial$j'"; j=$((j+1))
+        done
+        printf "mwan3.pppoe_balanced=policy\nmwan3.pppoe_balanced.last_resort='default'\nmwan3.pppoe_balanced.use_member=%s\n" "${members# }"
+        printf "mwan3.lan_balanced=rule\nmwan3.lan_balanced.family='ipv4'\nmwan3.lan_balanced.src_iface='lan'\nmwan3.lan_balanced.dest_ip='0.0.0.0/0'\nmwan3.lan_balanced.use_policy='pppoe_balanced'\n"
+    )
+    actual=$(u -X show mwan3 | grep -E '^mwan3\.(wan|jrccp_md_w[2-8]|dial[0-7]|pppoe_balanced|lan_balanced)([.=])' | sort)
+    [ "$(printf '%s\n' "$expected" | sort)" = "$actual" ]
+}
+factory_name() {
+    case "$1" in wan|jrccp_md_w[2-8]|dial[0-7]|pppoe_balanced|lan_balanced) return 0;; *) return 1;; esac
+}
+managed_name() {
+    case "$2:$1" in
+        interface:jrccp_md_w[2-8]|member:jrccp_md_m[1-8]|policy:jrccp_md_bal|rule:jrccp_md_lan) return 0;;
+        interface:*) validname "$1" && [ "$(u get "mwan3.$1.jrccp_role")" = source ] && [ "$1" != globals ];;
+        *) return 1;;
+    esac
+}
+mwan_check() {
+    factory=0; hasmanaged=0; foreign=0; foreign_enabled=0; crossref=0
+    factory_sections && factory=1
+    for mt in interface member policy rule; do
+        for ms in $(sections mwan3 "$mt"); do
+            if mowned "$ms"; then
+                managed_name "$ms" "$mt" || fail MWAN3_CONFLICT
+                hasmanaged=1
+            elif [ "$factory" = 1 ] && factory_name "$ms"; then :
+            else
+                foreign=1
+                [ "$mt" != interface ] || [ "$(u get "mwan3.$ms.enabled")" != 1 ] || foreign_enabled=1
+                for ref in "$(u get "mwan3.$ms.interface")" "$(u get "mwan3.$ms.use_policy")"; do
+                    [ -z "$ref" ] || ! mowned "$ref" || crossref=1
+                done
+                case "$ms:$(u get "mwan3.$ms.interface"):$(u get "mwan3.$ms.use_policy")" in
+                    *jrccp_md_*) crossref=1;;
+                esac
+                for ref in $(u get "mwan3.$ms.use_member"); do
+                    case "$ref" in jrccp_md_*) crossref=1;; esac
+                    ! mowned "$ref" || crossref=1
+                done
+            fi
+        done
+    done
+    [ "$crossref" = 0 ] || fail MWAN3_CONFLICT
+    if [ "$balance" = 0 ] && [ "$hasmanaged" = 0 ]; then
+        # Do not reload networking underneath an independent running MWAN3.
+        [ "$foreign" = 0 ] || { [ ! -f "$mwan_marker" ] &&
+            ! pidof mwan3rtmon mwan3track >/dev/null 2>&1 &&
+            ! iptables -t mangle -S mwan3_hook >/dev/null 2>&1; } || fail MWAN3_ACTIVE_FOREIGN
+        return 0
+    fi
+    [ "$foreign" = 0 ] || { [ "$balance" = 0 ] && [ "$foreign_enabled" = 0 ]; } || fail MWAN3_CONFLICT
+    [ "$(u get mwan3.globals)" = globals ] &&
+        [ "$(u get mwan3.globals.mmx_mask)" = 0x3F00 ] &&
+        [ "$(u get mwan3.globals.rt_table_lookup)" = 500 ] || fail MWAN3_GLOBALS
+    [ "$balance" = 0 ] || ! proxy_blocked || fail PROXY_ACTIVE
+    if [ "$hasmanaged" = 0 ] && { [ -f "$mwan_marker" ] || pidof mwan3rtmon mwan3track >/dev/null 2>&1 ||
+         iptables -t mangle -S mwan3_hook >/dev/null 2>&1 ||
+         ip6tables -t mangle -S mwan3_hook >/dev/null 2>&1 ||
+         "$mwan_init" enabled >/dev/null 2>&1; }; then fail MWAN3_ACTIVE_FOREIGN; fi
+}
+make_mwan_batch() {
+    [ "$balance" = 0 ] && [ "$hasmanaged" = 0 ] && return 0
+    for mt in interface member policy rule; do
+        for ms in $(sections mwan3 "$mt"); do
+            if mowned "$ms" || { [ "$factory" = 1 ] && factory_name "$ms"; }; then
+                printf 'delete mwan3.%s\n' "$ms" >> "$batch"
+            fi
+        done
+    done
+    [ "$balance" = 1 ] || return 0
+    n=1
+    while [ "$n" -le "$2" ]; do
+        wi="$1"; [ "$n" = 1 ] || wi="jrccp_md_w$n"
+        mi="jrccp_md_m$n"
+        # Reject section-name collisions even with unknown/native types.
+        if [ -n "$(u get "mwan3.$wi")" ] && ! mowned "$wi" &&
+           ! { [ "$factory" = 1 ] && factory_name "$wi"; }; then fail MWAN3_CONFLICT; fi
+        for name in "$mi" jrccp_md_bal jrccp_md_lan; do
+            [ -z "$(u get "mwan3.$name")" ] || mowned "$name" || fail MWAN3_CONFLICT
+        done
+        printf 'set mwan3.%s=interface\nset mwan3.%s=member\n' "$wi" "$mi" >> "$batch"
+        setopt "mwan3.$wi.jrccp_owner" "$mowner" &&
+        setopt "mwan3.$wi.jrccp_role" "$( [ "$n" = 1 ] && echo source || echo extra )" &&
+        setopt "mwan3.$wi.enabled" 1 && setopt "mwan3.$wi.family" ipv4 &&
+        setopt "mwan3.$wi.initial_state" offline && setopt "mwan3.$wi.reliability" 1 &&
+        setopt "mwan3.$mi.jrccp_owner" "$mowner" &&
+        setopt "mwan3.$mi.interface" "$wi" && setopt "mwan3.$mi.metric" 1 &&
+        setopt "mwan3.$mi.weight" 1 || fail ENCODE_FAILED
+        printf 'add_list mwan3.%s.track_ip=1.1.1.1\nadd_list mwan3.%s.track_ip=9.9.9.9\n' "$wi" "$wi" >> "$batch"
+        n=$((n+1))
+    done
+    printf 'set mwan3.jrccp_md_bal=policy\nset mwan3.jrccp_md_lan=rule\n' >> "$batch"
+    setopt mwan3.jrccp_md_bal.jrccp_owner "$mowner" &&
+        setopt mwan3.jrccp_md_bal.last_resort default &&
+        setopt mwan3.jrccp_md_lan.jrccp_owner "$mowner" &&
+        setopt mwan3.jrccp_md_lan.family ipv4 &&
+        setopt mwan3.jrccp_md_lan.src_iface lan &&
+        setopt mwan3.jrccp_md_lan.dest_ip 0.0.0.0/0 &&
+        setopt mwan3.jrccp_md_lan.use_policy jrccp_md_bal || fail ENCODE_FAILED
+    n=1
+    while [ "$n" -le "$2" ]; do
+        printf 'add_list mwan3.jrccp_md_bal.use_member=jrccp_md_m%s\n' "$n" >> "$batch"
+        n=$((n+1))
+    done
+}
+# Opaque preview token, exact config fingerprints stay private in /var/run.
+preview_record() {
+    printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4"
+    sha256sum "$cfg/network" "$cfg/firewall" "$cfg/mwan3"
+}
+preview() {
+    valid_request "$1" "$2" "$3" 0
+    token=$(mktemp /var/run/jrccp-md-token.XXXXXXXX) || fail TEMP_FAILED
+    token_name=${token##*.}
+    preview_record "$token_name" "$1" "$2" "$3" > "$token" || { rm -f "$token"; fail TEMP_FAILED; }
+    [ ! -L "$preview_file" ] && [ ! -d "$preview_file" ] &&
+        mv -f "$token" "$preview_file" || { rm -f "$token"; fail TEMP_FAILED; }
+    printf '{"ok":true,"preview":"%s","wan":"%s","count":%s,"balance":%s,"adopt_factory":%s,"remove_managed":%s,"scope":"lan-ipv4-per-connection"}\n' "$token_name" "$1" "$2" "$( [ "$3" = 1 ] && echo true || echo false )" "$( [ "$3" = 1 ] && [ "$factory" = 1 ] && echo true || echo false )" "$( [ "$3" = 0 ] && [ "$hasmanaged" = 1 ] && echo true || echo false )"
+}
+check_preview() {
+    case "$4" in ''|*[!a-zA-Z0-9]*) fail PREVIEW_REQUIRED;; esac
+    [ -f "$preview_file" ] && [ ! -L "$preview_file" ] || fail PREVIEW_REQUIRED
+    now=$(date +%s) && then=$(stat -c '%Y' "$preview_file") || fail PREVIEW_REQUIRED
+    case "$now:$then" in *[!0-9:]*) fail PREVIEW_REQUIRED;; esac
+    [ -n "$now" ] && [ -n "$then" ] || fail PREVIEW_REQUIRED
+    age=$((now-then))
+    [ "$age" -ge 0 ] && [ "$age" -le 120 ] || fail PREVIEW_EXPIRED
+    preview_record "$4" "$1" "$2" "$3" | cmp -s - "$preview_file" || fail PREVIEW_STALE
+    rm -f "$preview_file" || fail PREVIEW_REQUIRED
+}
+
+pending() {
+    # UCI overlay/override files are a second source of effective state.
+    for package in network firewall mwan3; do
+        [ ! -e "$live_override/$package" ] && [ ! -L "$live_override/$package" ] || return 0
+        pending_value=$(u changes "$package") || return 0
+        [ -z "$pending_value" ] || return 0
+    done
+    return 1
+}
 # Private copies ensure validation / failed UCI batches do not mutate live configuration.
 cleanup() { [ -z "$tmp" ] || rm -rf "$tmp"; rmdir /var/lock/jrccp-multidial 2>/dev/null; }
-apply() {
+valid_request() {
     case "$2" in 1|2|3|4|5|6|7|8) ;; *) fail INVALID_COUNT;; esac
+    case "$3" in 0|1) balance=$3;; *) fail INVALID_BALANCE;; esac
+    [ "$balance" = 0 ] || { [ "$2" -gt 1 ] && [ "${#1}" -le 15 ]; } || fail INVALID_BALANCE
+    [ "$2" -gt 1 ] || [ -z "$1" ] || fail INVALID_WAN
     mkdir /var/lock/jrccp-multidial 2>/dev/null || fail BUSY
     tmp=
     trap cleanup EXIT
@@ -136,10 +325,23 @@ apply() {
         srcdev=$dev
         srczone=$zone
     fi
+    mwan_check
+    # Validate proposed names even for preview; use private dummy batch.
+    if [ "$balance" = 1 ]; then
+        tmp=$(mktemp -d /tmp/jrccp-md.XXXXXX) || fail TEMP_FAILED
+        batch="$tmp/validate"
+        : > "$batch"
+        make_mwan_batch "$1" "$2"
+        rm -rf "$tmp"; tmp=
+    fi
+    [ "$4" = 0 ] || check_preview "$1" "$2" "$3" "$4"
+}
+apply() {
+    valid_request "$1" "$2" "$3" "$4"
     tmp=$(mktemp -d /tmp/jrccp-md.XXXXXX) || fail TEMP_FAILED
-    mkdir "$tmp/stage" "$tmp/delta" || fail TEMP_FAILED
-    cp -p "$cfg/network" "$cfg/firewall" "$tmp/" || fail COPY_FAILED
-    cp -p "$tmp/network" "$tmp/firewall" "$tmp/stage/" || fail COPY_FAILED
+    mkdir "$tmp/stage" "$tmp/delta" "$tmp/override" "$tmp/verify-delta" || fail TEMP_FAILED
+    cp -p "$cfg/network" "$cfg/firewall" "$cfg/mwan3" "$tmp/" || fail COPY_FAILED
+    cp -p "$tmp/network" "$tmp/firewall" "$tmp/mwan3" "$tmp/stage/" || fail COPY_FAILED
     batch="$tmp/batch"
     : > "$batch"
     changed=0
@@ -174,7 +376,7 @@ apply() {
             setopt "network.$w.device" "$m" && setopt "network.$w.proto" pppoe &&
             setopt "network.$w.jrccp_owner" "$owner" && setopt "network.$w.jrccp_source" "$src" &&
             setopt "network.$w.auto" 1 && setopt "network.$w.ipv6" 0 &&
-            setopt "network.$w.defaultroute" 0 && setopt "network.$w.peerdns" 0 &&
+            setopt "network.$w.defaultroute" 1 && setopt "network.$w.ip4table" 500 && setopt "network.$w.peerdns" 0 &&
             setopt "network.$w.metric" "$((100+j))" || fail ENCODE_FAILED
             for key in username password service ac mtu keepalive demand padi_attempts padi_timeout; do
                 val=$(u get "network.$src.$key") && setopt "network.$w.$key" "$val" || {
@@ -186,52 +388,151 @@ apply() {
         done
         changed=1
     fi
+    make_mwan_batch "$1" "$2"
+    [ "$balance" = 0 ] && [ "$hasmanaged" = 0 ] || changed=1
     [ "$changed" = 1 ] || { printf '{"ok":true,"changed":false}\n'; return; }
     # Stage/commit with a private config and delta directory, never output secrets.
-    uci -q -c "$tmp/stage" -P "$tmp/delta" batch < "$batch" >/dev/null 2>&1 || fail UCI_BATCH_FAILED
-    for p in network firewall; do
-        uci -q -c "$tmp/stage" -P "$tmp/delta" commit "$p" >/dev/null 2>&1 || fail UCI_COMMIT_FAILED
+    # Fixed upstream UCI: -P sets NOCOMMIT (commit returns 0 without
+    # writing). -t selects a private save directory AND allows real commit.
+    # Likewise batch returns 0 even after individual command errors: never
+    # use quiet mode, require both private diagnostic streams to be empty.
+    uci -s -c "$tmp/stage" -C "$tmp/override" -t "$tmp/delta" batch < "$batch" >"$tmp/batch.out" 2>"$tmp/batch.err" &&
+        [ ! -s "$tmp/batch.out" ] && [ ! -s "$tmp/batch.err" ] || fail UCI_BATCH_FAILED
+    for p in network firewall mwan3; do
+        pending && fail PENDING_UCI
+        uci -q -c "$tmp/stage" -C "$tmp/override" -t "$tmp/delta" commit "$p" >/dev/null 2>&1 || fail UCI_COMMIT_FAILED
+        [ -z "$(uci -q -c "$tmp/stage" -C "$tmp/override" -t "$tmp/delta" changes "$p")" ] || fail UCI_COMMIT_FAILED
     done
+    # Independently read from committed files with an empty delta directory.
+    stage_get() { uci -q -c "$tmp/stage" -C "$tmp/override" -t "$tmp/verify-delta" get "$1"; }
+    for j in 2 3 4 5 6 7 8; do
+        w="${PREFIX}_w$j"; d="${PREFIX}_d$j"
+        if [ "$j" -le "$2" ]; then
+            [ "$(stage_get "network.$w.jrccp_owner")" = "$owner" ] &&
+            [ "$(stage_get "network.$w.jrccp_source")" = "$1" ] &&
+            [ "$(stage_get "network.$d.jrccp_owner")" = "$owner" ] &&
+            [ "$(stage_get "network.$w.ip4table")" = 500 ] &&
+            contains "$(stage_get "firewall.$srczone.network")" "$w" || fail UCI_VERIFY_FAILED
+        else
+            [ -z "$(stage_get "network.$w")" ] && [ -z "$(stage_get "network.$d")" ] || fail UCI_VERIFY_FAILED
+        fi
+    done
+    if [ "$balance" = 1 ]; then
+        [ "$(stage_get mwan3.jrccp_md_bal.jrccp_owner)" = "$mowner" ] &&
+            [ "$(stage_get "mwan3.$1.enabled")" = 1 ] || fail UCI_VERIFY_FAILED
+        expected_members=; j=1
+        while [ "$j" -le "$2" ]; do
+            wi="$1"; [ "$j" = 1 ] || wi="jrccp_md_w$j"
+            mi="jrccp_md_m$j"
+            [ "$(stage_get "mwan3.$wi.jrccp_owner")" = "$mowner" ] &&
+            [ "$(stage_get "mwan3.$wi.enabled")" = 1 ] &&
+            [ "$(stage_get "mwan3.$wi.family")" = ipv4 ] &&
+            [ "$(stage_get "mwan3.$mi.jrccp_owner")" = "$mowner" ] &&
+            [ "$(stage_get "mwan3.$mi.interface")" = "$wi" ] &&
+            [ "$(stage_get "mwan3.$mi.metric")" = 1 ] &&
+            [ "$(stage_get "mwan3.$mi.weight")" = 1 ] || fail UCI_VERIFY_FAILED
+            expected_members="$expected_members $mi"; j=$((j+1))
+        done
+        [ "$(stage_get mwan3.jrccp_md_bal.use_member)" = "${expected_members# }" ] &&
+        [ "$(stage_get mwan3.jrccp_md_lan.use_policy)" = jrccp_md_bal ] &&
+        [ "$(stage_get mwan3.jrccp_md_lan.src_iface)" = lan ] &&
+        [ "$(stage_get mwan3.jrccp_md_lan.family)" = ipv4 ] || fail UCI_VERIFY_FAILED
+    elif [ "$hasmanaged" = 1 ]; then
+        [ -z "$(stage_get mwan3.jrccp_md_bal)" ] && [ -z "$(stage_get mwan3.jrccp_md_lan)" ] || fail UCI_VERIFY_FAILED
+    fi
     pending && fail PENDING_UCI
-    cmp -s "$tmp/network" "$cfg/network" && cmp -s "$tmp/firewall" "$cfg/firewall" || fail CONFIG_CHANGED
-    # Refuse stale/foreign temporary files, including symlinks.
-    for p in network firewall; do
-        [ ! -e "$cfg/.jrccp-md-$p" ] && [ ! -L "$cfg/.jrccp-md-$p" ] || fail STAGING_CONFLICT
+    for p in network firewall mwan3; do
+        cmp -s "$tmp/$p" "$cfg/$p" || fail CONFIG_CHANGED
     done
-    # Write same-filesystem staging copies. Both originals remain intact until mv.
-    for p in network firewall; do
+    # Only changed files; each rename is atomic but a three-file transaction
+    # is best effort (power-loss/concurrent outside administrator caveat).
+    files=; committed=
+    for p in firewall network mwan3; do
+        cmp -s "$tmp/$p" "$tmp/stage/$p" && continue
+        [ ! -e "$cfg/.jrccp-md-$p" ] && [ ! -L "$cfg/.jrccp-md-$p" ] || fail STAGING_CONFLICT
+        files="$files $p"
+    done
+    for p in $files; do
         cp -p "$tmp/stage/$p" "$cfg/.jrccp-md-$p" || {
-            rm -f "$cfg/.jrccp-md-network" "$cfg/.jrccp-md-firewall"
+            for q in $files; do rm -f "$cfg/.jrccp-md-$q"; done
             fail WRITE_FAILED
         }
     done
-    mv -f "$cfg/.jrccp-md-firewall" "$cfg/firewall" || {
-        rm -f "$cfg/.jrccp-md-network" "$cfg/.jrccp-md-firewall"
-        fail WRITE_FAILED
-    }
-    if ! mv -f "$cfg/.jrccp-md-network" "$cfg/network"; then
-        if cp -p "$tmp/firewall" "$cfg/.jrccp-md-firewall" && mv -f "$cfg/.jrccp-md-firewall" "$cfg/firewall"; then
-            rm -f "$cfg/.jrccp-md-network"
-            fail WRITE_FAILED
+    # Explicit managed exit: stop while owner and old UCI sections still
+    # exist. A failed stop must not orphan active route hooks. No foreign
+    # service or proxy is stopped; native routing remains authoritative.
+    if [ "$balance" = 0 ] && [ "$hasmanaged" = 1 ]; then
+        if ! "$mwan_init" stop >/dev/null 2>&1 || ! wait_runtime runtime_stopped; then
+            for q in $files; do rm -f "$cfg/.jrccp-md-$q"; done
+            fail MWAN3_STOP_FAILED
         fi
-        fail ROLLBACK_FAILED
+        stopped=1
+        if ! "$mwan_init" disable >/dev/null 2>&1 || "$mwan_init" enabled >/dev/null 2>&1; then
+            for q in $files; do rm -f "$cfg/.jrccp-md-$q"; done
+            fail MWAN3_STOP_FAILED
+        fi
+        if pending; then
+            for q in $files; do rm -f "$cfg/.jrccp-md-$q"; done
+            fail PENDING_UCI
+        fi
+        for q in network firewall mwan3; do
+            if ! cmp -s "$cfg/$q" "$tmp/$q"; then
+                for p in $files; do rm -f "$cfg/.jrccp-md-$p"; done
+                fail CONFIG_CHANGED
+            fi
+        done
     fi
-    # Reload is deliberate and explicit. No ifdown, no killall, no global restart.
-    if ubus -t 3 call network reload >/dev/null 2>&1 &&
-        /etc/init.d/firewall reload >/dev/null 2>&1; then
-        printf '{"ok":true,"changed":true}\n'
-    else
-        # Do not silently claim dial success or overwrite potentially concurrent edits.
-        printf '{"ok":true,"changed":true,"warning":"RELOAD_FAILED"}\n'
+    for p in $files; do
+        failure=WRITE_FAILED
+        if ! cmp -s "$cfg/$p" "$tmp/$p"; then failure=CONFIG_CHANGED
+        elif mv -f "$cfg/.jrccp-md-$p" "$cfg/$p"; then committed="$p $committed"; continue; fi
+        restored=1
+        for q in $committed; do
+            cmp -s "$cfg/$q" "$tmp/stage/$q" && cp -p "$tmp/$q" "$cfg/.jrccp-md-$q" &&
+                mv -f "$cfg/.jrccp-md-$q" "$cfg/$q" || restored=0
+        done
+        for q in $files; do rm -f "$cfg/.jrccp-md-$q"; done
+        [ "$restored" = 1 ] || fail ROLLBACK_FAILED
+        fail "$failure"
+    done
+    # Runtime stop, if requested, was verified before releasing ownership.
+    if [ -n "$files" ] && { ! ubus -t 3 call network reload >/dev/null 2>&1 ||
+       ! /etc/init.d/firewall reload >/dev/null 2>&1; }; then
+        printf '{"ok":true,"changed":true,"warning":"RELOAD_FAILED"}\n'; return
     fi
+    if [ "$balance" = 1 ]; then
+        if [ -z "$files" ] && runtime_active && "$mwan_init" enabled >/dev/null 2>&1; then
+            printf '{"ok":true,"changed":false}\n'; return
+        fi
+        action=start; [ -f "$mwan_marker" ] && action=restart
+        if ! "$mwan_init" "$action" >/dev/null 2>&1 ||
+           ! wait_runtime runtime_active || ! "$mwan_init" enable >/dev/null 2>&1; then
+            printf '{"ok":true,"changed":true,"warning":"MWAN3_START_UNCONFIRMED"}\n'; return
+        fi
+    fi
+    printf '{"ok":true,"changed":%s}\n' "$( [ -n "$files" ] && echo true || echo false )"
 }
+
 case "$1:$2" in
-    list:) printf '%s\n' '{"status":{},"apply":{"wan":"","count":0}}';;
+    list:) printf '%s\n' '{"status":{},"preview":{"wan":"","count":0,"balance":false},"apply":{"wan":"","count":0,"balance":false,"preview":""}}';;
     call:status) status;;
-    call:apply)
+    call:preview|call:apply)
         request=$(cat)
         wan=$(printf %s "$request" | jsonfilter -e '@.wan' 2>/dev/null)
         count=$(printf %s "$request" | jsonfilter -e '@.count' 2>/dev/null)
-        apply "$wan" "$count";;
+        flag=$(printf %s "$request" | jsonfilter -e '@.balance' 2>/dev/null)
+        token=$(printf %s "$request" | jsonfilter -e '@.preview' 2>/dev/null)
+        case "$flag" in true) balance_arg=1;; false) balance_arg=0;; '')
+            [ "$2" = apply ] && ! { u -X show mwan3 | grep -q 'jrccp-multidial-mwan3-v1'; } || fail INVALID_BALANCE
+            balance_arg=0; token=0;;
+            *) fail INVALID_BALANCE;;
+        esac
+        if [ "$2" = preview ]; then
+            preview "$wan" "$count" "$balance_arg"
+        else
+            # Legacy no-balance callers retain session-only behavior.
+            [ "$token" != 0 ] || [ -z "$flag" ] || fail PREVIEW_REQUIRED
+            apply "$wan" "$count" "$balance_arg" "$token"
+        fi;;
     *) exit 1;;
 esac

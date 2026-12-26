@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared exact final FIT, APK, runtime and upstream acceptance gates; run from repository root.
 set -Eeuo pipefail
+[ "${REAUDIT:-false}" = false ] && [ "${VANTAGE_FIX:-false}" = false ]
 trap 'rc=$?; echo "::error::Final image gate line ${LINENO}, exit ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
 cd openwrt
 shopt -s nullglob
@@ -29,18 +30,10 @@ for name, value in parts: print(f'{name}_bytes={value}')
 print(f'fit_bytes={total}\ncomponent_bytes={component_bytes}\nfit_overhead_bytes={total-component_bytes}\nlimit_bytes={lim}\nremaining_bytes={lim-total}')
 FIT_SIZE
 test "$size" -le $((60 * 1024 * 1024))
-if [ "$REAUDIT" = true ]; then
-  # Previous exact diagnostic artifact 17884504165; independently hash
-  # actual embedded components below, not just FIT metadata.
-  printf '%s\n' \
-    '58ca61cfb7effa3d5b8f1c6c27853bd4b59d1edc7ccf8f802684243e931b8920  ../CORE-FIT.txt' \
-    '270da4050578e284cb28ae9f9a3d7a1406032ec254d6fea804e7017f6e1dd34a  ../FIT-SIZE.txt' \
-    'dc14f952af6a3a08a823b96fa1997f846c5ae40415b1bce947944e47b1adf770  ../FIT-BUILD-MANIFEST.txt' | sha256sum -c
-fi
 for pkg in luci-base firewall4 airoha-pond airoha-ponctl kmod-airoha-xpon luci-app-pon luci-app-iptv ppp-mod-pppoe; do
   awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
 done
-for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
+for pkg in appfilter kmod-oaf luci-app-oaf luci-i18n-oaf-zh-cn adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
   awk -v pkg="$pkg" '$1 == pkg { present=1 } END { exit !present }' "${manifests[0]}"
 done
 for pkg in honk luci-app-honk; do
@@ -95,7 +88,7 @@ grep -Fx 'CONFIG_CRYPTO_DEV_EIP93_GENERIC_SW_MAX_LEN=256' "${cfg[0]}"
 grep -Fx 'CONFIG_CRYPTO_DEV_EIP93_AES_128_SW_MAX_LEN=512' "${cfg[0]}"
 grep -Fx 'CONFIG_NAMESPACES=y' "${cfg[0]}"
 # Extract the actual FIT filesystem payload, never substitute a staging target.
-fit_rootfs_index="$(awk '/^[[:space:]]*Image [0-9]+ \(rootfs[-@]/ {print $2}' ../CORE-FIT.txt)"
+fit_rootfs_index="$(python3 ../scripts/openonu-fit-index.py ../CORE-FIT.txt rootfs)"
 test "$(printf '%s\n' "$fit_rootfs_index" | grep -cE '^[0-9]+$')" = 1
 dumpimage -T flat_dt -p "$fit_rootfs_index" -o "$RUNNER_TEMP/040-rootfs.squashfs" "${images[0]}"
 # Verify the device node in the image without trying to mknod it on the runner.
@@ -103,32 +96,6 @@ unsquashfs -lls "$RUNNER_TEMP/040-rootfs.squashfs" dev/console > "$RUNNER_TEMP/0
 grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
 unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
 root="$RUNNER_TEMP/040-rootfs"
-if [ "$REAUDIT" = true ] || [ "$VANTAGE_FIX" = true ]; then
-  for component in kernel fdt; do
-    index="$(awk -v c="$component" '$1=="Image" && $3=="("c"-1)" {print $2}' ../CORE-FIT.txt)"
-    case "$component" in kernel) test "$index" = 0;; fdt) test "$index" = 1;; esac
-    dumpimage -T flat_dt -p "$index" -o "$RUNNER_TEMP/prior-$component" "${images[0]}"
-  done
-  printf '%s  %s\n' df9d2233da47d5f1bd9304da8814df5559b328ba "$RUNNER_TEMP/prior-kernel" | sha1sum -c
-  printf '%s  %s\n' 510eaa0d4281d4cae6700571e5305ea051d3e3fd "$RUNNER_TEMP/prior-fdt" | sha1sum -c
-  if [ "$REAUDIT" = true ]; then
-    printf '%s  %s\n' f20c78a2c11330ad4329aadbb67d4f590345b290 "$RUNNER_TEMP/040-rootfs.squashfs" | sha1sum -c
-    printf '%s\n' 'PASS byte-exact previous FIT components and manifest from run 51866370922' >> ../FORMAL-REAUDIT.txt
-  else
-    test "$(sha1sum "$RUNNER_TEMP/040-rootfs.squashfs" | awk '{print $1}')" != f20c78a2c11330ad4329aadbb67d4f590345b290
-    printf '%s\n' 'PASS original kernel and FDT byte-identical, updated Vantage rootfs changed as required' >> ../FORMAL-REAUDIT.txt
-    python3 - <<'VANTAGE_MANIFEST_DIFF'
-from pathlib import Path
-def manifest(f):
-    return dict(x.split(' - ',1) for x in Path(f).read_text().splitlines() if x.strip())
-old,new=map(manifest,('../VANTAGE-BASE-MANIFEST.txt','../FIT-BUILD-MANIFEST.txt'))
-assert old.keys()==new.keys()
-changes={p:(v,new[p]) for p,v in old.items() if v!=new[p]}
-assert changes=={'luci-app-vantage':('1.4.1-r1','1.4.1-r2'),'luci-i18n-vantage-zh-cn':('1.4.1-r1','1.4.1-r2')},changes
-print('PASS only Vantage app and Chinese translation manifest changed',changes)
-VANTAGE_MANIFEST_DIFF
-  fi
-fi
 # Same-build signed optional Honk core and LuCI, verified/extracted before use.
 apk="$PWD/staging_dir/host/bin/apk"
 test -x "$apk"
@@ -327,7 +294,7 @@ cp "$root"/etc/apk/keys/* ../release/apk/repo-keys/
 apk="$PWD/staging_dir/host/bin/apk"
 test -x "$apk"
 "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
-for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
+for pkg in appfilter kmod-oaf luci-app-oaf luci-i18n-oaf-zh-cn adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
 for pkg in honk luci-app-honk daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
 # Official 9.8 GHSA-788h-w5m4-j5xv fixed source exact commit + actual package versions.
 for pkg in uhttpd uhttpd-mod-ubus; do
@@ -340,10 +307,8 @@ test -s "$root/usr/sbin/uhttpd"
 test -s "$root/usr/lib/uhttpd_ubus.so"
 awk '$1=="libpcap1"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
 test -x "$root/etc/init.d/appfilter"
-test -z "$(find "$root/etc/rc.d" -maxdepth 1 \( -name 'S*appfilter' -o -name 'S*p910nd' \) -print -quit)"
-if [ "$REAUDIT" = true ]; then
-  printf '%s\n' 'dae2d17d5c4b43f78f4d582afc6df53bcb36c8874d31935f37d78b7ffe0e3778  ../FORMAL-IMAGE-PACKAGES.txt' | sha256sum -c
-fi
+test -L "$root/etc/rc.d/S96appfilter"
+test -z "$(find "$root/etc/rc.d" -maxdepth 1 -name 'S*p910nd' -print -quit)"
 # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
 while read -r pkg; do awk -v p="$pkg" '$1==p{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done < ../FORMAL-CORE-PACKAGES.txt
 # Every selected optional package remains m, not built into the actual FIT, and has one same-build APK.
@@ -391,6 +356,31 @@ for app in adguardhome ttyd; do
   sha256sum "$root/$lmo" "${translation[0]}" >> ../FORMAL-OPENONU-WEB.txt
 done
 python3 ../scripts/audit-openonu-management.py "$root" ../FORMAL-IMAGE-PACKAGES.txt "$honk_root" >> ../FORMAL-OPENONU-WEB.txt
+python3 ../scripts/audit-openonu-npu-readonly.py "$root" ../FORMAL-IMAGE-PACKAGES.txt >> ../FORMAL-OPENONU-WEB.txt
+python3 ../scripts/check-new-rom.py "$root" | tee -a ../FORMAL-OPENONU-WEB.txt
+sudo apt-get install -y --no-install-recommends liblua5.4-0
+(cd ../scripts && python3 run-auth.py "$root/usr/lib/lua/luci/controller/appfilter.lua") | tee -a ../FORMAL-OPENONU-WEB.txt
+(cd ../scripts && python3 run-feature.py "$root/usr/lib/lua/luci/model/cbi/appfilter/feature.lua") | tee -a ../FORMAL-OPENONU-WEB.txt
+for spec in 'luci-app-mwan3 26.356.73733~b014e84-r2' 'luci-i18n-mwan3-zh-cn 26.356.73733~b014e84' 'luci-app-oaf 6.1.4-r2' 'appfilter 2026.04.20~569f93bf-r2' 'kmod-oaf 6.18.66.2026.04.20~569f93bf-r2'; do
+  pkg="${spec%% *}"; ver="${spec#* }"
+  awk -v p="$pkg" -v v="$ver" '$1==p&&$2==v{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+done
+test -s "$root/usr/lib/lua/luci/i18n/oaf.zh-cn.lmo"
+# Verify actual translation version dynamically from extracted FIT (native
+# luci.mk PO version is not the app's explicit package release).
+oaf_zh_version="$(awk '$1=="luci-i18n-oaf-zh-cn"{print $2}' ../FORMAL-IMAGE-PACKAGES.txt)"
+test -n "$oaf_zh_version"
+mapfile -t oaf_zh_apks < <(find bin -type f -name "luci-i18n-oaf-zh-cn-$oaf_zh_version.apk")
+test "${#oaf_zh_apks[@]}" = 1
+"$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${oaf_zh_apks[0]}"
+mkdir -p "$RUNNER_TEMP/oaf-zh-exact"
+"$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/oaf-zh-exact" "${oaf_zh_apks[0]}"
+cmp "$root/usr/lib/lua/luci/i18n/oaf.zh-cn.lmo" "$RUNNER_TEMP/oaf-zh-exact/usr/lib/lua/luci/i18n/oaf.zh-cn.lmo"
+printf 'PASS OAF Chinese installed LMO matches exact same-build signed APK version %s\n' "$oaf_zh_version" >> ../FORMAL-OPENONU-WEB.txt
+
+printf '%s  %s\n' 67c951f6bf40a4c23976ae969a529e7939257d55c1bdd7faf0d9bc4173868474 "$root/etc/appfilter/feature_cn.cfg" | sha256sum -c
+printf '%s\n' 'Actual ARM64 AGH and OAF runtime gate is mandatory on this exact OpenONU FIT in native_final.' | tee -a ../FORMAL-OPENONU-WEB.txt
+
 python3 ../scripts/test-openonu-runtime-smoke.py "$root" "$honk_root" | tee -a ../FORMAL-OPENONU-WEB.txt
 module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
 test "$(printf '%s\n' "$module" | grep -c .)" = 1
@@ -460,10 +450,16 @@ done
 for pkg in kmod-crypto-hw-eip93 luci-app-ddns-go ddns-go lucky luci-app-lucky luci-i18n-lucky-zh-cn p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs; do
   test -n "$(find bin -type f -name "$pkg-[0-9]*.apk" -print -quit)"
 done
-mkdir -p "$RUNNER_TEMP/multi-final/tests" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial"
-cp ../packages/luci-app-jrccp-multidial/tests/test_view.js "$RUNNER_TEMP/multi-final/tests/"
-cp "$root/www/luci-static/resources/view/jrccp-multidial/index.js" "$RUNNER_TEMP/multi-final/htdocs/luci-static/resources/view/jrccp-multidial/"
-node "$RUNNER_TEMP/multi-final/tests/test_view.js" >> ../FORMAL-OPENONU-WEB.txt
+node ../packages/luci-app-jrccp-multidial/tests/test_view.js "$root/www/luci-static/resources/view/jrccp-multidial/index.js" >> ../FORMAL-OPENONU-WEB.txt
+node ../scripts/test-040-multi-native-view.js "$root/www/luci-static/resources/view/mwan3/network" "$root/usr/share/luci/menu.d/luci-app-mwan3.json" "$root/usr/share/luci/menu.d/luci-app-jrccp-multidial.json" >> ../FORMAL-OPENONU-WEB.txt
+# Verify the exact packaged target CLI and backend in an isolated synthetic config.
+test -x "$root/sbin/uci"
+test -x "$root/bin/busybox"
+qemu="$(command -v qemu-aarch64-static)"
+"$qemu" -L "$root" "$root/bin/busybox" sh -n "$root/usr/libexec/rpcd/jrccp.multidial"
+printf '#!/bin/sh\nexec "%s" -L "%s" "%s/sbin/uci" "$@"\n' "$qemu" "$root" "$root" > "$RUNNER_TEMP/jrccp-target-uci"
+chmod 755 "$RUNNER_TEMP/jrccp-target-uci"
+python3 ../packages/luci-app-jrccp-multidial/tests/test_real_uci.py "$RUNNER_TEMP/jrccp-target-uci" "$root/usr/libexec/rpcd/jrccp.multidial" | tee -a ../FORMAL-OPENONU-WEB.txt
 node ../packages/luci-app-usbip-control/tests/test-view.js "$root/www/luci-static/resources/view/usbip-control.js" >> ../FORMAL-OPENONU-WEB.txt
 # Keep native OpenONU core package versions, record actual installed versions independently.
 awk '$1=="kernel" && $2 ~ /^6\.18\.66/{ok=1} END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
@@ -471,9 +467,9 @@ sha256sum -c OPENONU-NATIVE-UPGRADE.txt
 awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
 grep -E '^luci-(theme-argon|theme-bootstrap|theme-vantage|app-vantage|i18n-argon-config-zh-cn|i18n-vantage-theme-zh-cn|i18n-vantage-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
 # Vantage is embedded; verify all four actual installed packages and signed same-build payloads.
-# Theme remains r1; app and its translation include exact upstream #343 backport r2.
+# Theme remains r1; app and its translation include exact upstream #343 backport and durable NPU r4.
 for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
-  case "$pkg" in luci-app-vantage|luci-i18n-vantage-zh-cn) ver=1.4.1-r2;; *) ver=1.4.1-r1;; esac
+  case "$pkg" in luci-app-vantage|luci-i18n-vantage-zh-cn) ver=1.4.1-r4;; *) ver=1.4.1-r1;; esac
   mapfile -t found < <(find bin -type f -name "$pkg-$ver*.apk" | sort)
   test "${#found[@]}" = 1
   "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${found[0]}"
@@ -482,15 +478,15 @@ for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luc
   awk -v p="$pkg" -v v="$ver" '$1==p && $2==v{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
   sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
 done
-mapfile -t vantage_app < <(find bin -type f -name 'luci-app-vantage-1.4.1-r2.apk')
+mapfile -t vantage_app < <(find bin -type f -name 'luci-app-vantage-1.4.1-r4.apk')
 test "${#vantage_app[@]}" -eq 1
-mkdir -p "$RUNNER_TEMP/vantage-r2"
-"$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/vantage-r2" "${vantage_app[0]}"
+mkdir -p "$RUNNER_TEMP/vantage-r4"
+"$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/vantage-r4" "${vantage_app[0]}"
 vplugin=usr/share/rpcd/ucode/luci.vantage
 printf '%s  %s\n' 21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e "$root/$vplugin" | sha256sum -c
-cmp "$root/$vplugin" "$RUNNER_TEMP/vantage-r2/$vplugin"
+cmp "$root/$vplugin" "$RUNNER_TEMP/vantage-r4/$vplugin"
 cmp "$root/$vplugin" "feeds/vantage/luci-app-vantage/root/$vplugin"
-cmp "$root/usr/share/rpcd/acl.d/luci-app-vantage.json" "$RUNNER_TEMP/vantage-r2/usr/share/rpcd/acl.d/luci-app-vantage.json"
+cmp "$root/usr/share/rpcd/acl.d/luci-app-vantage.json" "$RUNNER_TEMP/vantage-r4/usr/share/rpcd/acl.d/luci-app-vantage.json"
 python3 ../scripts/test-openonu-vantage-persistent.py "$PWD/feeds/vantage" "$root/$vplugin" "$ucode_host" | tee -a ../FORMAL-VANTAGE-FIX.txt
 bash ../scripts/test-openonu-vantage-fd.sh "$root" | tee -a ../FORMAL-VANTAGE-FIX.txt
 sha256sum "$root/$vplugin" "${vantage_app[0]}" >> ../FORMAL-VANTAGE-FIX.txt
@@ -575,12 +571,12 @@ grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
 make package/index
 kernel_dir="${cfg[0]%/.config}"
 test -s "$kernel_dir/.jrccp-openonu-base-btf.sha256"
-fit_kernel_index="$(awk '/^[[:space:]]*Image [0-9]+ \(kernel[-@]/ {print $2}' ../CORE-FIT.txt)"
+fit_kernel_index="$(python3 ../scripts/openonu-fit-index.py ../CORE-FIT.txt kernel)"
 test "$(printf '%s\n' "$fit_kernel_index" | grep -cE '^[0-9]+$')" = 1
 dumpimage -T flat_dt -p "$fit_kernel_index" -o "$RUNNER_TEMP/openonu-final-kernel.gz" "${images[0]}"
 python3 ../scripts/openonu-btf-gate.py release --vmlinux "$kernel_dir/vmlinux" --witness "$kernel_dir/.jrccp-openonu-base-btf.sha256" --fit-kernel-gzip "$RUNNER_TEMP/openonu-final-kernel.gz" --rootfs "$root" --build-dir build_dir --apk "$apk" --apk-dir bin 2>&1 | tee ../FORMAL-OPENONU-BTF.txt
 # Native upstream supplement: compare actual hardware/kernel, policy, and rootfs values.
-fit_dtb_index="$(awk '$1=="Image" && $3=="(fdt-1)" {print $2}' ../CORE-FIT.txt)"
+fit_dtb_index="$(python3 ../scripts/openonu-fit-index.py ../CORE-FIT.txt fdt)"
 test "$fit_dtb_index" = 1
 dumpimage -T flat_dt -p "$fit_dtb_index" -o "$RUNNER_TEMP/openonu-final-board.dtb" "${images[0]}"
 cp "${cfg[0]}" ../FORMAL-OPENONU-KERNEL.config

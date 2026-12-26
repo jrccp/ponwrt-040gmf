@@ -4,7 +4,7 @@ from pathlib import Path
 import json,sys,subprocess
 r=Path(sys.argv[1])
 versions=dict(line.split()[:2] for line in Path(sys.argv[2]).read_text().splitlines() if len(line.split())>=2)
-for pkg,ver in {'airoha-ponctl':'0.2.0-r4','luci-app-pon':'0.1.0-r6','luci-app-usbip-control':'0.3.0-r1','luci-app-jrccp-multidial':'0.1.0-r2','luci-theme-argon':'3.2.3-r20261222','luci-app-airoha-npu':'1.0.1-r2','adguardhome':'1.0.3-r1','dae':'2026.12.15-r1','luci-app-daede':'1.18.0-r1'}.items():
+for pkg,ver in {'airoha-ponctl':'0.2.0-r4','luci-app-pon':'0.1.0-r6','luci-app-usbip-control':'0.3.0-r1','luci-app-jrccp-multidial':'0.1.0-r3','luci-app-mwan3':'26.356.73733~b014e84-r2','luci-i18n-mwan3-zh-cn':'26.356.73733~b014e84','luci-theme-argon':'3.2.3-r20261222','luci-app-airoha-npu':'1.0.1-r4','adguardhome':'1.0.3-r2','dae':'2026.12.15-r1','luci-app-daede':'1.18.0-r1'}.items():
     assert versions.get(pkg)==ver,(pkg,versions.get(pkg),ver)
 for pkg,suffix in [('kmod-airoha-xpon','-r73'),('kmod-airoha-pon-frontend','-r14'),('kmod-airoha-en7572','-r14')]:
     assert versions.get(pkg,'').endswith(suffix),(pkg,versions.get(pkg))

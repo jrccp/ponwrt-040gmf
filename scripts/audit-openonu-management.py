@@ -50,6 +50,7 @@ contains('etc/init.d/adguardhome','--web-addr "$lan_ip:8080"','ADGUARD_HOME_DEFA
 # for CAP_NET_BIND_SERVICE (or root). Verify the preserved native service uses
 # non-root UCI user/group and the exact, limited ambient capability profile.
 contains('etc/config/adguardhome',"option user 'adguardhome'","option group 'adguardhome'")
+path('sbin/ujail',True)  # OpenONU native init uses jail only when this actual binary exists.
 contains('etc/init.d/adguardhome','procd_set_param user "$user"','procd_set_param group "$group"',
          "procd_set_param capabilities '/etc/capabilities/adguardhome.json'",'procd_set_param no_new_privs 1')
 caps=json.loads(path('etc/capabilities/adguardhome.json').read_text())
@@ -57,6 +58,23 @@ assert set(caps)=={'bounding','effective','ambient','permitted','inheritable'},c
 assert all(set(caps[k])=={'CAP_NET_BIND_SERVICE','CAP_NET_RAW'} for k in caps),caps
 print('PASS actual AGH non-root procd UID/group, two native ambient capabilities and no_new_privs')
 assert not (root/'etc/adguardhome/adguardhome.yaml').exists(),'unexpected preconfigured AGH account or private config'
+# Versioned defaults and status helper must be actual installed bytes, not just
+# scripts in the build repository. AGH binary itself is still the official 1.0.3.
+assert any(x.split()==['adguardhome','1.0.3-r2'] for x in manifest.read_text().splitlines())
+source=Path(__file__).resolve().parents[1]/'packages/adguardhome/files'
+for installed,original in [('etc/uci-defaults/zz-jrccp-adguardhome-autostart-r2','jrccp-adguardhome-autostart.defaults'),('usr/libexec/jrccp-agh-web-status','jrccp-agh-web-status')]:
+    f=path(installed,True)
+    assert f.read_bytes()==(source/original).read_bytes(),installed
+    subprocess.run(['sh','-n',str(f)],check=True)
+acl=json.loads(path('usr/share/rpcd/acl.d/luci-app-adguardhome.json').read_text())
+assert acl['luci-app-adguardhome']['read']['file']=={'/usr/bin/AdGuardHome --version':['exec'],'/usr/libexec/jrccp-agh-web-status':['exec']}
+assert acl['luci-app-adguardhome']['write']=={'uci':['adguardhome']}
+contains('www/luci-static/resources/view/adguardhome/config.js','/usr/libexec/jrccp-agh-web-status','仅设备本机回环','尚未确认监听')
+for name in ('S19adguardhome','K89adguardhome'):
+    m=root/'etc/rc.d'/name
+    assert m.is_symlink() and str(m.readlink())=='../init.d/adguardhome',m
+print('PASS actual FIT versioned AGH native boot-link recovery + constrained read-only Web endpoint; retained/real procd runtime uses separate regression')
+
 contains('etc/config/ttyd',"option enable '1'","option port '7681'","option interface '@lan'","option check_origin '1'","option command '/bin/login'")
 contains('etc/init.d/ttyd','network_get_device device','explicit local interface required','ttyd_interface_trigger')
 for n in ('usr/bin/AdGuardHome','usr/bin/ttyd','usr/bin/dae','usr/libexec/jrccp-proxy-stop-helper'): elf(n)

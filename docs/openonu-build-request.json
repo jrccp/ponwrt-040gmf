@@ -1,0 +1,27 @@
+{
+  "revision": 1,
+  "branch": "040mf-openonu-r4-20261227",
+  "baseline_commit": "68b62c5c4d0beddfc454aa0b5ea40bc9d5352fa6",
+  "baseline_run_id": 51892107875,
+  "native_commit": "3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9",
+  "kernel": "6.18.66",
+  "pon_native_release": "r73",
+  "reference_userspace_commit": "c177fb756f94de52980908b7fc39c800be0753a3",
+  "complete_integration": true,
+  "native_preflight_required": true,
+  "native_final_required": true,
+  "old_openonu_agh_fixture": {
+    "artifact_id": 17893567828,
+    "zip_sha256": "465cf9c1ee35c4adb90bf0f0203fa1512054af3d9352419036cb7c1fb8dcca60",
+    "itb_sha256": "b14d3a69c2b9fd8dbdfaad1a1427d3489235acc2ceb97a16153e061dcd34aa80"
+  },
+  "oaf_same_source_protocol_fixture_only": {
+    "artifact_id": 17892052523,
+    "zip_sha256": "3702ff059eaa27bc04a82d070a41210ea33f6014a3e6c5e6bd2ed5fea4201096",
+    "itb_sha256": "1cb701048748b18d5f4109603a60731f490167d3c306f82e69e835c9aacded1a",
+    "daemon_sha256": "10f6a425f4ecbd9d62a3b398ece943c0c0070f5074078caaf27bafdba280e1d6",
+    "scope": "OAF 6.1.8 daemon protocol only; not OpenONU kernel/ABI/device evidence; exact new OpenONU FIT native_final mandatory"
+  },
+  "previous_build_tree_authorized": false,
+  "public_release_authorized": false
+}

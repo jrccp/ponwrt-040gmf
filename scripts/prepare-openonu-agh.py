@@ -76,3 +76,69 @@ start_service
         else: assert p.returncode!=0 and 'OPEN_INSTANCE' not in p.stdout,(mode,p)
         print('PASS actual AGH init fixture:',mode)
 print('PASS AGH default-on; explicit off preserved; LAN-only 8080 setup wizard; retained YAML unchanged')
+
+# Official Chinese LuCI remains the management UI. Expose only one constrained
+# read-only executable, not arbitrary YAML/file read or service-control ACL.
+import json, hashlib
+luci=Path(sys.argv[1])/'package/wood/luci-app-adguardhome'
+web=luci/'htdocs/luci-static/resources/view/adguardhome/config.js'
+acl=luci/'root/usr/share/rpcd/acl.d/luci-app-adguardhome.json'
+assert hashlib.sha256(web.read_bytes()).hexdigest()=='e7977883a2c5f852837db5b2892eb830837d24729a22c516dda8fe7c01f5b161'
+assert hashlib.sha256(acl.read_bytes()).hexdigest()=='d0ce67493c96bfa956d511c6d0e9ee535a507c756b493030e9b89e2ca5d053cb'
+s=web.read_text()
+def patch(old,new):
+    global s
+    assert s.count(old)==1,old
+    s=s.replace(old,new,1)
+patch('function updateStatus(node) {',r'''
+/* JRCCP_AGH_WEB_BEGIN */
+async function getWebInfo() {
+    try {
+        const result = await fs.exec('/usr/libexec/jrccp-agh-web-status', []);
+        const info = JSON.parse(result.stdout);
+        return info && typeof info === 'object' ? info : {};
+    } catch (e) { return {}; }
+}
+function formatWebInfo(info) {
+    const a = info && typeof info.address === 'string' ? info.address : '';
+    if (!/^(?:[0-9.]+|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$/.test(a))
+        return '无法读取 Web 地址（不猜测，不修改原配置）';
+    const i = a.lastIndexOf(':'), host=a.slice(0,i), port=a.slice(i+1);
+    if (+port < 1 || +port > 65535) return '无法读取 Web 地址';
+    const state = info.listening === true ? '（已确认 AGH TCP 监听）' :
+        host === '0.0.0.0' && info.observed_listener === ':::' + port
+            ? '（发现 AGH TCP6 通配监听 ' + info.observed_listener + '；IPv4 可达性未单凭此判定）' :
+        info.source === 'wizard' ? '（预计首次向导地址，尚未确认监听）' : '（配置地址，尚未确认监听）';
+    if (/^127\./.test(host) || host === '[::1]')
+        return 'http://' + a + state + '；仅设备本机回环，不能从其他设备直接访问。';
+    if (host === '0.0.0.0') {
+        const lan = typeof info.lan_ip === 'string' && /^[0-9.]+$/.test(info.lan_ip) ? info.lan_ip : '';
+        return (lan ? 'http://' + lan + ':' + port + '（绑定 ' + a + '）' : '绑定 ' + a) +
+            state + '；仍受现有防火墙限制。';
+    }
+    if (host === '[::]') return '绑定 ' + a + state + '；IPv6 通配，不猜测远端访问地址。';
+    return 'http://' + a + state;
+}
+function updateWebStatus(node) {
+    const output = node?.querySelector('output');
+    return output ? async () => { output.textContent = formatWebInfo(await getWebInfo()); } : () => {};
+}
+/* JRCCP_AGH_WEB_END */
+function updateStatus(node) {''')
+patch('''            getStatus(),
+            getVersion(),'''.replace('            ','\t\t\t'),'\t\t\tgetStatus(),\n\t\t\tgetVersion(),\n\t\t\tgetWebInfo(),')
+patch('async render([isRunning, version]) {','async render([isRunning, version, webInfo]) {')
+patch('\t\tstatusOpt.cfgvalue = () => getStatusValue(isRunning);','''\t\tstatusOpt.cfgvalue = () => getStatusValue(isRunning);
+\t\tconst webOpt = statusSect.option(form.DummyValue, '_jrccp_web', '原生 Web 管理地址');
+\t\twebOpt.cfgvalue = () => formatWebInfo(webInfo);''')
+patch('\t\tpoll.add(updateStatus(statusNode), POLL_INTERVAL);','''\t\tpoll.add(updateStatus(statusNode), POLL_INTERVAL);
+\t\tconst webNode = map.findElement('data-field', webOpt.cbid('status_section'));
+\t\tpoll.add(updateWebStatus(webNode), 30);''')
+web.write_text(s)
+permissions=json.loads(acl.read_text())
+files=permissions['luci-app-adguardhome']['read']['file']
+assert files=={'/usr/bin/AdGuardHome --version':['exec']}
+files['/usr/libexec/jrccp-agh-web-status']=['exec']
+acl.write_text(json.dumps(permissions,indent=2,ensure_ascii=False)+'\n')
+subprocess.run(['node','--check',str(web)],check=True)
+print('PASS official LuCI fixed read-only Web status helper; loopback/wildcard/unverified addresses are explicitly labelled')

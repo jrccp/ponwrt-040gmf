@@ -1,10 +1,10 @@
 # Independent OpenONU stable LTS candidate; no PonWrt ABI mixing, no automatic release or flashing.
-name: openonu-r2 · 040MF 6.18.66 · jrccp
+name: openonu-r4 · 040MF 6.18.66 · jrccp
 
 on:
   push:
-    branches: [040mf-openonu-r2-20261226]
-    paths: ['.github/workflows/build-openonu-040mf.yml', 'feeds-openonu.conf', 'configs/**', 'packages/**', 'scripts/**']
+    branches: [040mf-openonu-r4-20261227]
+    paths: ['docs/openonu-build-request.json']
   workflow_dispatch:
     inputs:
       geosite_tag:
@@ -17,11 +17,12 @@ on:
         default: '202612111518'
 
 concurrency:
-  group: openonu-r2-${{ github.ref }}
+  group: openonu-r4-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
+  actions: read
 
 env:
   OPENONU_REPO: https://github.com/OpenONU/OpenONU.git
@@ -33,14 +34,101 @@ env:
   UBOOT_FIP_SHA256: f9516ac66d899ddffcf0392a614e60274f407aa4cb8aec5dc7b2ae8be9cfc5c4
 
 jobs:
+  plan:
+    if: github.ref == 'refs/heads/040mf-openonu-r4-20261227'
+    name: Verify independent OpenONU R4 source and no old-tree reuse
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact OpenONU R4 request and source manifest
+        run: |
+          set -Eeuo pipefail
+          jq -e '.revision==1 and .baseline_commit=="68b62c5c4d0beddfc454aa0b5ea40bc9d5352fa6" and .native_commit=="3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9" and .kernel=="6.18.66" and .branch=="040mf-openonu-r4-20261227" and .complete_integration==true and .native_preflight_required==true and .native_final_required==true and .previous_build_tree_authorized==false and .public_release_authorized==false and (has("resume_tree_key")|not)' docs/openonu-build-request.json
+          sha256sum -c docs/openonu-r4-source.sha256
+          python3 scripts/test-openonu-fit-index.py
+
+  native_preflight:
+    name: Mandatory true ARM64 AGH startup, ujail and OAF RPC preflight
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify pinned native AGH/OAF sources and verified R3 FIT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          sha256sum -c docs/openonu-r4-source.sha256
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends u-boot-tools squashfs-tools iproute2 curl unzip python3 nodejs
+          tmp="$RUNNER_TEMP/openonu-agh-arm64"
+          mkdir -p "$tmp/openwrt/package/wood/adguardhome/files" "$tmp/openwrt/feeds"
+          git init -q "$tmp/pkgs"
+          git -C "$tmp/pkgs" fetch --depth 1 https://github.com/openwrt/packages.git 09f22a340fb63957c74b19448d2c81a55dac4af8
+          git -C "$tmp/pkgs" checkout --detach FETCH_HEAD
+          test "$(git -C "$tmp/pkgs" rev-parse HEAD)" = 09f22a340fb63957c74b19448d2c81a55dac4af8
+          git init -q "$tmp/openwrt/feeds/luci"
+          git -C "$tmp/openwrt/feeds/luci" fetch --depth 1 https://github.com/immortalwrt/luci.git 5ee584a3bab1e8766c1adc9e0aae260ee766584d
+          git -C "$tmp/openwrt/feeds/luci" checkout --detach FETCH_HEAD
+          test "$(git -C "$tmp/openwrt/feeds/luci" rev-parse HEAD)" = 5ee584a3bab1e8766c1adc9e0aae260ee766584d
+          cp -a "$tmp/pkgs/net/adguardhome/files/." "$tmp/openwrt/package/wood/adguardhome/files/"
+          cp -a "$tmp/openwrt/feeds/luci/applications/luci-app-adguardhome" "$tmp/openwrt/package/wood/"
+          cp packages/adguardhome/files/jrccp-* "$tmp/openwrt/package/wood/adguardhome/files/"
+          python3 scripts/prepare-openonu-agh.py "$tmp/openwrt"
+          gh api repos/jrccp/ponwrt-040gmf/actions/artifacts/17893567828/zip > "$tmp/firmware.zip"
+          printf '%s  %s\n' 465cf9c1ee35c4adb90bf0f0203fa1512054af3d9352419036cb7c1fb8dcca60 "$tmp/firmware.zip" | sha256sum -c
+          unzip -tq "$tmp/firmware.zip"
+          unzip -q "$tmp/firmware.zip" -d "$tmp/artifact"
+          mapfile -t images < <(find "$tmp/artifact" -type f -name '*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb')
+          test "${#images[@]}" = 1
+          itb="${images[0]}"
+          printf '%s  %s\n' b14d3a69c2b9fd8dbdfaad1a1427d3489235acc2ceb97a16153e061dcd34aa80 "$itb" | sha256sum -c
+          dumpimage -l "$itb" | tee "$tmp/fit.txt"
+          index="$(python3 scripts/openonu-fit-index.py "$tmp/fit.txt" rootfs)"
+          dumpimage -T flat_dt -p "$index" -o "$tmp/rootfs.squashfs" "$itb"
+          sudo unsquashfs -strict-errors -no-progress -d "$tmp/rootfs" "$tmp/rootfs.squashfs"
+          bash scripts/test-openonu-agh-native.sh "$tmp/rootfs" "$tmp/openwrt/package/wood/adguardhome/files" | tee "$RUNNER_TEMP/AGH-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS real native procd/ujail' "$RUNNER_TEMP/AGH-ARM64-PREFLIGHT.txt"
+          # Old OpenONU OAF is 7.0.3, not the matching 6.1.8 daemon.
+          # Independently verify the authorized old PonWrt R3 same-source
+          # *OAF protocol fixture only*. NO PonWrt kmod/image/ABI enters OpenONU.
+          gh api repos/jrccp/ponwrt-040gmf/actions/artifacts/17892052523/zip > "$tmp/oaf-protocol.zip"
+          printf '%s  %s\n' 3702ff059eaa27bc04a82d070a41210ea33f6014a3e6c5e6bd2ed5fea4201096 "$tmp/oaf-protocol.zip" | sha256sum -c
+          unzip -tq "$tmp/oaf-protocol.zip"
+          unzip -q "$tmp/oaf-protocol.zip" -d "$tmp/oaf-protocol"
+          mapfile -t oaf_images < <(find "$tmp/oaf-protocol" -type f -name '*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb')
+          test "${#oaf_images[@]}" = 1
+          printf '%s  %s\n' 1cb701048748b18d5f4109603a60731f490167d3c306f82e69e835c9aacded1a "${oaf_images[0]}" | sha256sum -c
+          dumpimage -l "${oaf_images[0]}" > "$tmp/oaf-protocol-fit.txt"
+          oi="$(python3 scripts/openonu-fit-index.py "$tmp/oaf-protocol-fit.txt" rootfs)"
+          dumpimage -T flat_dt -p "$oi" -o "$tmp/oaf-protocol-rootfs.squashfs" "${oaf_images[0]}"
+          sudo unsquashfs -strict-errors -no-progress -d "$tmp/oaf-protocol-rootfs" "$tmp/oaf-protocol-rootfs.squashfs"
+          sudo bash scripts/prepare-native-root.sh "$tmp/oaf-protocol-rootfs" "$tmp/oaf-rpc-root"
+          printf '%s  %s\n' 10f6a425f4ecbd9d62a3b398ece943c0c0070f5074078caaf27bafdba280e1d6 "$tmp/oaf-rpc-root/usr/bin/oafd" | sha256sum -c
+          printf '%s\n' "SAME-SOURCE OAF 6.1.8 PROTOCOL FIXTURE ONLY (PonWrt R3); NOT OpenONU ABI/device/driver proof; final exact OpenONU FIT mandatory" > "$RUNNER_TEMP/OAF-ARM64-PREFLIGHT.txt"
+          sudo bash scripts/native-rpc-gate.sh "$tmp/oaf-rpc-root" | tee -a "$RUNNER_TEMP/OAF-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' "$RUNNER_TEMP/OAF-ARM64-PREFLIGHT.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openonu-r4-arm64-preflight-evidence
+          path: |
+            ${{ runner.temp }}/AGH-ARM64-PREFLIGHT.txt
+            ${{ runner.temp }}/OAF-ARM64-PREFLIGHT.txt
+          if-no-files-found: error
+          retention-days: 7
+
   stage1:
-    if: github.ref == 'refs/heads/040mf-openonu-r2-20261226' && !contains(github.event.head_commit.message, '[reaudit-51866370922]') && !contains(github.event.head_commit.message, '[vantage-fix-51866370922]')
+    needs: [plan, native_preflight]
+    if: needs.plan.result == 'success' && needs.native_preflight.result == 'success'
     name: 第 1 段：准备 + 编译
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     outputs:
       done: ${{ steps.make.outputs.done }}
-      tree_key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
+      tree_key: openonu-r4-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
     steps:
       - name: 检出本仓库
         uses: actions/checkout@v4
@@ -143,9 +231,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
-          key: openonu-040mf-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          key: openonu-r4-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
           restore-keys: |
-            openonu-040mf-dl-
+            openonu-r4-dl-
 
       - name: 软件源（全部锁定提交）
         run: |
@@ -161,11 +249,6 @@ jobs:
             [ "$want" = "$got" ] || { echo "软件源 $name 提交不对"; exit 1; }
           done < feeds.conf
           python3 scripts/patch-feeds.py --strict
-          # Exact old compile cache was unavailable for the Vantage-only route.
-          # A normal push builds a clean native OpenONU tree with the same fix.
-          python3 ../scripts/prepare-openonu-vantage-fix.py .
-          printf '%s  %s\n' 21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e feeds/vantage/luci-app-vantage/root/usr/share/rpcd/ucode/luci.vantage | sha256sum -c
-          grep -Fx 'PKG_RELEASE:=2' feeds/vantage/luci-app-vantage/Makefile
           ./scripts/feeds update -i
           ./scripts/feeds install -a
           # All OpenONU upstream PON packages remain untouched; package versions differ from PonWrt.
@@ -209,8 +292,6 @@ jobs:
           done
           cp -a feeds/packages/net/adguardhome/files package/wood/adguardhome/
           cd ..
-          # The native OpenWrt AGH recipe lacks the explicit opt-in used by the other line.
-          python3 scripts/prepare-openonu-agh.py openwrt
           # Official ImmortalWrt LuCI (Chinese translations + UCI enabled flag).
           # Pinned OpenWrt LuCI exists but does not expose the enabled flag.
           agh_ui_sha=5ee584a3bab1e8766c1adc9e0aae260ee766584d
@@ -226,6 +307,8 @@ jobs:
           sed -i 's@include ../../luci.mk@include $(TOPDIR)/feeds/luci/luci.mk@' openwrt/package/wood/luci-app-adguardhome/Makefile
           test -s openwrt/package/wood/luci-app-adguardhome/po/zh_Hans/adguardhome.po
           grep -F "'enabled'," openwrt/package/wood/luci-app-adguardhome/htdocs/luci-static/resources/view/adguardhome/config.js
+          python3 scripts/prepare-openonu-agh.py openwrt
+          python3 scripts/test-openonu-agh-migration.py openwrt
           node --check openwrt/package/wood/luci-app-adguardhome/htdocs/luci-static/resources/view/adguardhome/config.js
           python3 scripts/prepare-openonu-ttyd.py openwrt
           # Separate narrow stop-only proxy control; test real helper source and negative fixtures.
@@ -279,6 +362,12 @@ jobs:
           sh -n openwrt/package/wood/honk/files/honk.init
           sh -n openwrt/package/wood/luci-app-daede/root/etc/uci-defaults/90-luci-app-daede-init
           python3 scripts/stage-040-multi.py openwrt packages/luci-app-jrccp-multidial
+          # Exercise the real pinned UCI parser/commit, not just the shell fixture.
+          git init -q "$RUNNER_TEMP/jrccp-uci-source"
+          git -C "$RUNNER_TEMP/jrccp-uci-source" fetch --depth 1 https://github.com/openwrt/uci.git 66127cd76c5d0bd46d5a90302cc6110f53a4e2f8
+          git -C "$RUNNER_TEMP/jrccp-uci-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/jrccp-uci-source" rev-parse HEAD)" = 66127cd76c5d0bd46d5a90302cc6110f53a4e2f8
+          sh scripts/test-040-multi-uci-host.sh "$RUNNER_TEMP/jrccp-uci-source" openwrt/package/wood/luci-app-jrccp-multidial
           python3 scripts/test-openonu-proxy-offload.py
           python3 scripts/prepare-openonu-proxy-offload.py openwrt
           python3 scripts/test-040-mwan3-gate.py openwrt
@@ -287,7 +376,8 @@ jobs:
           git -C openwrt/package/wood/luci-theme-argon fetch --depth 1 origin ffddd4c3c27c55031881c7e7906f649206c4ee04
           git -C openwrt/package/wood/luci-theme-argon checkout --detach FETCH_HEAD
           test "$(git -C openwrt/package/wood/luci-theme-argon rev-parse HEAD)" = ffddd4c3c27c55031881c7e7906f649206c4ee04
-          python3 scripts/stage-040-themes.py openwrt --vantage-app-release=2
+          python3 scripts/stage-040-themes.py openwrt
+          python3 scripts/prepare-openonu-vantage-fix.py openwrt
           # DDNS-Go is absent from official OpenWrt feeds; fetch only matched public ImmortalWrt recipes.
           for spec in 'packages 1b1c520da8b5249c6c902e42bf6685c21c5e4d55 net/ddns-go ddns-go' 'luci 5ee584a3bab1e8766c1adc9e0aae260ee766584d applications/luci-app-ddns-go luci-app-ddns-go'; do
             read -r repo sha path name <<< "$spec"
@@ -318,19 +408,53 @@ jobs:
           rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
           ls -lR openwrt/package/wood | head -60
 
-      - name: 锁定 OAF 源码并关闭新增服务自启
+      - name: Provision pinned Node and npm for native Chromium preflight
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+
+      - name: Preflight actual Chromium NPU dashboard source before full compile
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          node --version
+          npm --version
+          npm install --prefix "$RUNNER_TEMP/npu-browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1 @sparticuz/chromium@158.0.1
+          NODE_PATH="$RUNNER_TEMP/npu-browser/node_modules" NPU_CHROMIUM_MODULE="$RUNNER_TEMP/npu-browser/node_modules/@sparticuz/chromium/build/index.js" node scripts/test-openonu-npu-browser.cjs openwrt
+          touch "$RUNNER_TEMP/jrccp-openonu-r4-npu-browser.pass"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: openonu-r4-arm64-preflight-evidence
+          path: ${{ runner.temp }}/native-preflight-evidence
+      - name: Verify required actual ARM64 AGH and OAF evidence before full compile
+        run: |
+          set -Eeuo pipefail
+          grep -F 'PASS real native procd/ujail' "$RUNNER_TEMP/native-preflight-evidence/AGH-ARM64-PREFLIGHT.txt"
+          grep -F 'SAME-SOURCE OAF 6.1.8 PROTOCOL FIXTURE ONLY' "$RUNNER_TEMP/native-preflight-evidence/OAF-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS true ARM64 native ubusd peer identity and socket handshake' "$RUNNER_TEMP/native-preflight-evidence/OAF-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' "$RUNNER_TEMP/native-preflight-evidence/OAF-ARM64-PREFLIGHT.txt"
+          touch "$RUNNER_TEMP/jrccp-openonu-r4-native-runtime.pass"
+
+      - name: Stage fixed matching OAF driver, daemon and LuCI source
+        run: |
+          set -Eeuo pipefail
+          git init -q "$RUNNER_TEMP/oaf-upstream"
+          git -C "$RUNNER_TEMP/oaf-upstream" fetch --depth 1 https://github.com/destan19/OpenAppFilter.git 569f93bfd56afc3ae8c21f13fc973926ff6629a5
+          git -C "$RUNNER_TEMP/oaf-upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/oaf-upstream" rev-parse HEAD)" = 569f93bfd56afc3ae8c21f13fc973926ff6629a5
+          # OpenONU native OpenWrt packages has no OAF wrapper; pin only
+          # the official ImmortalWrt OAF wrapper, never replace native feed.
+          git init -q "$RUNNER_TEMP/oaf-immortal-wrapper"
+          git -C "$RUNNER_TEMP/oaf-immortal-wrapper" fetch --depth 1 https://github.com/immortalwrt/packages.git 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
+          git -C "$RUNNER_TEMP/oaf-immortal-wrapper" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/oaf-immortal-wrapper" rev-parse HEAD)" = 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
+          python3 scripts/stage-oaf.py openwrt "$RUNNER_TEMP/oaf-upstream" "$RUNNER_TEMP/oaf-immortal-wrapper/net/open-app-filter"
+          sudo apt-get install -y --no-install-recommends liblua5.4-0
+          (cd scripts && python3 run-auth.py "$GITHUB_WORKSPACE/openwrt/package/wood/luci-app-oaf/luasrc/controller/appfilter.lua")
+          (cd scripts && python3 run-feature.py "$GITHUB_WORKSPACE/openwrt/package/wood/luci-app-oaf/luasrc/model/cbi/appfilter/feature.lua")
+          git -C "$RUNNER_TEMP/oaf-upstream" apply --check "$GITHUB_WORKSPACE/openwrt/package/wood/open-app-filter/patches/900-jrccp-safe-defaults.patch"
           cd openwrt
-          git init package/OpenAppFilter
-          git -C package/OpenAppFilter remote add origin https://github.com/destan19/OpenAppFilter.git
-          git -C package/OpenAppFilter fetch --depth 1 origin 282ea051b10a4c0ffc67037d631793b655c50b9d
-          git -C package/OpenAppFilter checkout --detach FETCH_HEAD
-          test "$(git -C package/OpenAppFilter rev-parse HEAD)" = "282ea051b10a4c0ffc67037d631793b655c50b9d"
-          test -f package/OpenAppFilter/oaf/Makefile
-          test -f package/OpenAppFilter/open-app-filter/Makefile
-          test -f package/OpenAppFilter/luci-app-oaf/Makefile
-          sed -i '/^PKG_AUTOLOAD[[:space:]]*[:?+]*=/d' package/OpenAppFilter/oaf/Makefile
           python3 - <<'ROOTFS_040'
           from pathlib import Path
           p = Path('include/rootfs.mk')
@@ -338,8 +462,9 @@ jobs:
           old = chr(36) + '(3)'
           marker = 'if ! echo " ' + old + ' " | grep -q'
           assert s.count(marker) == 1, 'Unsupported rootfs init enable hook'
-          p.write_text(s.replace(marker, marker.replace(old, old + ' appfilter mwan3 omcproxy miniupnpd dae daed honk lucky p910nd usbipd usbip-control-gateway usbip-control-watchdog')))
+          p.write_text(s.replace(marker, marker.replace(old, old + ' mwan3 omcproxy miniupnpd dae daed honk lucky p910nd usbipd usbip-control-gateway usbip-control-watchdog')))
           ROOTFS_040
+          touch "$RUNNER_TEMP/jrccp-openonu-r4-oaf-source.pass"
 
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
         run: |
@@ -391,7 +516,7 @@ jobs:
           sed -i 's/^PKG_SOURCE_DATE:=2026-11-28$/PKG_SOURCE_DATE:=2026-12-16/; s/^PKG_SOURCE_VERSION:=c67b30a5bcc2c57ba2d7c6ade3b45f63a562fe10$/PKG_SOURCE_VERSION:=fddb86425d7ac61b7366a43236647ab7756768cc/; s/^PKG_MIRROR_HASH:=4b14c2df1e273acf187558ac847a7327da7a1be895b685c04adb9dcaf44ae7cf$/PKG_MIRROR_HASH:=9ceaf9c84fe8fe7baae2ec0e751f9d6bc94e0f3520faae80e2ade1da13bceae9/' "$iw"
           grep -Fx 'IWINFO_ABI_VERSION:=20230701' "$iw"
           grep -Fx 'PKG_SOURCE_VERSION:=fddb86425d7ac61b7366a43236647ab7756768cc' "$iw"
-          APP_CORE='kmod-crypto-hw-eip93 nano htop openssh-sftp-server bpftool-minimal kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras kmod-fs-vfat kmod-fs-exfat kmod-scsi-core kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 airoha-pon-debug tcpdump luci-app-oaf appfilter kmod-oaf luci-app-omcproxy p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+          APP_CORE='kmod-crypto-hw-eip93 nano htop openssh-sftp-server bpftool-minimal kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras kmod-fs-vfat kmod-fs-exfat kmod-scsi-core kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 airoha-pon-debug tcpdump luci-app-oaf luci-i18n-oaf-zh-cn appfilter kmod-oaf luci-app-omcproxy p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn kmod-tcp-bbr kmod-nf-conntrack kmod-nft-offload adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-app-airoha-npu luci-proto-wireguard kmod-wireguard wireguard-tools luci-app-wol luci-i18n-wol-zh-cn ethtool-full iperf3 luci-app-firewall ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn luci-app-upnp miniupnpd-nftables luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
           # User-selected clean reset baseline, DAE embedded; Honk is same-build signed offline APK.
           APP_OPTIONAL='honk luci-app-honk luci-app-ddns-go ddns-go lucky luci-app-lucky luci-i18n-lucky-zh-cn'
           APP_EXCLUDED='daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater luci-theme-openonu xray-core xray-tproxy tailscale dae-geoip dae-geosite'
@@ -436,12 +561,15 @@ jobs:
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r2')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r2'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r3'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r4'),('luci-app-airoha-npu','package/wood/luci-app-airoha-npu/Makefile','1.0.1-r4'),('luci-app-mwan3','package/feeds/luci/luci-app-mwan3/Makefile','26.356.73733~b014e84-r2'),('luci-app-oaf','package/wood/luci-app-oaf/Makefile','6.1.4-r2'),('appfilter','package/wood/open-app-filter/Makefile','2026.04.20~569f93bfd56afc3ae8c21f13fc973926ff6629a5-r2'),('kmod-oaf','package/wood/open-app-filter/Makefile','<LINUX_VERSION>.2026.04.20~569f93bfd56afc3ae8c21f13fc973926ff6629a5-r2')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
               block=s.split(marker,1)[1].split('\nSource-Makefile:',1)[0]
-              assert 'Package: '+name+'\n' in block and 'Version: '+version+'\n' in block,(name,path,version,block[:500])
+              package_marker='Package: '+name+'\n'
+              assert block.count(package_marker)==1,(name,path,'not unique within registered recipe')
+              pkgblock=block.split(package_marker,1)[1].split('\nPackage: ',1)[0]
+              assert 'Version: '+version+'\n' in pkgblock,(name,path,version,pkgblock[:500])
               print('Registered',name,version,path)
           SOURCE_REGISTRY_040
           grep -E '^(# )?CONFIG_(DAE_USE_|KERNEL_DEBUG_INFO|PACKAGE_luci-app-daede_|PACKAGE_dae)' .config
@@ -481,7 +609,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-config-failure-${{ github.run_attempt }}
+          name: openonu-r4-config-failure-${{ github.run_attempt }}
           if-no-files-found: ignore
           path: |
             FORMAL-DEFCONFIG.txt
@@ -549,6 +677,7 @@ jobs:
       - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
         id: make
         run: |
+          for witness in npu-browser native-runtime oaf-source; do test -f "$RUNNER_TEMP/jrccp-openonu-r4-$witness.pass"; done
           cd openwrt
           set +e
           timeout --signal=TERM 280m make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
@@ -586,7 +715,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
-          key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
+          key: openonu-r4-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
 
       - name: Verify fresh-build provenance in compiling job
         if: steps.make.outputs.done == 'true'
@@ -604,7 +733,7 @@ jobs:
         if: failure() && steps.make.outputs.done == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-audit-failure-${{ github.run_attempt }}
+          name: openonu-r4-audit-failure-${{ github.run_attempt }}
           path: |
             CORE-FIT.txt
             FIT-SIZE.txt
@@ -650,7 +779,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp docs/openonu-r2-build-contract.md FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md docs/openonu-r4-build-contract.md docs/openonu-build-request.json docs/openonu-r4-source.sha256 FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -667,7 +796,7 @@ jobs:
         if: steps.make.outputs.done == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-candidate-full-and-offline-apk
+          name: openonu-r4-candidate-full-and-offline-apk
           path: release/
           if-no-files-found: error
           retention-days: 7
@@ -677,7 +806,7 @@ jobs:
         if: steps.make.outputs.done == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-candidate-firmware
+          name: openonu-r4-candidate-firmware
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -686,7 +815,7 @@ jobs:
         if: steps.make.outputs.done == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-candidate-optional-apk
+          name: openonu-r4-candidate-optional-apk
           path: release/apk/
           if-no-files-found: error
           retention-days: 7
@@ -694,12 +823,12 @@ jobs:
   stage2:
     name: 第 2 段：接着编译
     needs: stage1
-    if: needs.stage1.outputs.done != 'true'
+    if: needs.stage1.result == 'success' && needs.stage1.outputs.done != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     outputs:
       done: ${{ steps.make.outputs.done }}
-      tree_key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
+      tree_key: openonu-r4-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
     steps:
       - name: 检出本仓库（要用 scripts/）
         uses: actions/checkout@v4
@@ -762,9 +891,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
-          key: openonu-040mf-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          key: openonu-r4-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
           restore-keys: |
-            openonu-040mf-dl-
+            openonu-r4-dl-
 
       - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
         run: |
@@ -817,12 +946,12 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
-          key: openonu-btf-npu-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
+          key: openonu-r4-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
 
   stage3:
     name: 第 3 段：编完、瘦身、自检、上传
     needs: [stage1, stage2]
-    if: always() && github.ref == 'refs/heads/040mf-openonu-r2-20261226' && ((needs.stage1.result == 'success' && needs.stage1.outputs.done != 'true' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')) || ((contains(github.event.head_commit.message, '[reaudit-51866370922]') || contains(github.event.head_commit.message, '[vantage-fix-51866370922]')) && needs.stage1.result == 'skipped' && needs.stage2.result == 'skipped'))
+    if: always() && github.ref == 'refs/heads/040mf-openonu-r4-20261227' && needs.stage1.result == 'success' && needs.stage1.outputs.done != 'true' && needs.stage2.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
@@ -831,29 +960,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify candidate provenance (fresh build or exact audit-only cache)
-        env:
-          REAUDIT: ${{ contains(github.event.head_commit.message, '[reaudit-51866370922]') }}
-          VANTAGE_FIX: ${{ contains(github.event.head_commit.message, '[vantage-fix-51866370922]') }}
+      - name: Verify this exact run's fresh source provenance
         run: |
           set -Eeuo pipefail
-          if [ "$VANTAGE_FIX" = true ]; then
-            compiled=e8ed77cf66c851c915b1a103a6f5359c5d95e35d
-            test "$(git rev-parse HEAD^)" = '92bd7472ca7f7c5e06d6a56b30a2e44ec1aa0301'
-            test "$(git rev-parse HEAD^^^^)" = "$compiled"
-            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py scripts/test-openonu-runtime-smoke.py scripts/audit-openonu-pon-targets.py scripts/prepare-openonu-vantage-fix.py scripts/test-openonu-vantage-persistent.py scripts/test-openonu-vantage-fd.sh | LC_ALL=C sort)"
-            printf '%s\n' "base_compiled_commit=$compiled" "incremental_vantage_commit=$(git rev-parse HEAD)" "cache_key=openonu-btf-npu-tree-51866370922-1-s1" "source_run=51866370922" "mode=exact-cache-vantage-only-incremental-rebuild" > FORMAL-REAUDIT.txt
-          elif [ "$REAUDIT" = true ]; then
-            compiled=e8ed77cf66c851c915b1a103a6f5359c5d95e35d
-            test "$(git rev-parse HEAD^)" = '2f20da8aa59a3fe8f81059ecbf77eaad62951026'
-            test "$(git rev-parse HEAD^^)" = '8de4f26c9e6644a499ed7f1f345d15be2300d8f2'
-            test "$(git rev-parse HEAD^^^)" = "$compiled"
-            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py scripts/test-openonu-runtime-smoke.py scripts/audit-openonu-pon-targets.py | LC_ALL=C sort)"
-            printf '%s\n' "compiled_commit=$compiled" "audit_commit=$(git rev-parse HEAD)" "cache_key=openonu-btf-npu-tree-51866370922-1-s1" "source_run=51866370922" "mode=exact-audit-only-no-recompile" > FORMAL-REAUDIT.txt
-          else
-            printf '%s\n' "compiled_commit=$(git rev-parse HEAD)" "audit_commit=$(git rev-parse HEAD)" "source_run=$GITHUB_RUN_ID" "mode=fresh-build" > FORMAL-REAUDIT.txt
-          fi
-          cat FORMAL-REAUDIT.txt
+          sha256sum -c docs/openonu-r4-source.sha256
+          printf '%s\n' "compiled_commit=$(git rev-parse HEAD)" "audit_commit=$(git rev-parse HEAD)" "source_run=$GITHUB_RUN_ID" "mode=fresh-build-same-run" > FORMAL-REAUDIT.txt
 
       - name: 清理磁盘空间
         run: |
@@ -900,7 +1011,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
-          key: ${{ (contains(github.event.head_commit.message, '[reaudit-51866370922]') || contains(github.event.head_commit.message, '[vantage-fix-51866370922]')) && 'openonu-btf-npu-tree-51866370922-1-s1' || needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
+          key: ${{ needs.stage2.outputs.tree_key }}
           fail-on-cache-miss: true
 
       - name: 看一下取出来的目录
@@ -913,9 +1024,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
-          key: openonu-040mf-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
+          key: openonu-r4-dl-${{ hashFiles('feeds-openonu.conf', 'configs/*.config', 'packages/*/Makefile') }}
           restore-keys: |
-            openonu-040mf-dl-
+            openonu-r4-dl-
 
       - name: 补齐源码包，并把文件时间调旧（防止已编好的包因为源码包"变新"而重编）
         run: |
@@ -929,66 +1040,14 @@ jobs:
           find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
           du -sh dl
 
-      - name: Verify exact cached compile inputs on audit-only or Vantage-only run
-        if: contains(github.event.head_commit.message, '[reaudit-51866370922]') || contains(github.event.head_commit.message, '[vantage-fix-51866370922]')
+      - name: Verify restored current-run native tree
         run: |
           set -Eeuo pipefail
           test "$(git -C openwrt rev-parse HEAD)" = "$OPENONU_COMMIT"
-          printf '%s\n' \
-            'bcba1502fe636101943399912cb42db1fbc76a6754964e9f26521a5720df9994  FORMAL-DEFCONFIG.txt' \
-            '6adf569c14c9d9e5f2309c16a0c52f70ded8c03cca8b41bb8a7512ac2eeda078  FORMAL-CORE-PACKAGES.txt' \
-            '028a74976554bf198ec246fe59846c55577af87ca838942ab6508e2c77880988  FORMAL-OPTIONAL-PACKAGES.txt' \
-            '3b7a76d75091c21cd3a9380133bd4809577a2cb80c05f1142396b88961948410  FORMAL-EXCLUDED-PACKAGES.txt' | sha256sum -c
-          test -s openwrt/bin/targets/airoha/an7583/openonu-snapshot-r0-3382c1d-airoha-an7583-nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb
-          echo 'PASS exact prior compile cache inputs' >> FORMAL-REAUDIT.txt
-
-      - name: Exact Vantage-only backport and incremental signed image rebuild
-        if: contains(github.event.head_commit.message, '[vantage-fix-51866370922]')
-        run: |
-          set -Eeuo pipefail
-          cd openwrt
-          shopt -s nullglob
-          out=bin/targets/airoha/an7583
-          prior=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
-          man=("$out"/*.manifest)
-          test "${#prior[@]}" -eq 1 && test "${#man[@]}" -eq 1
-          printf '%s  %s\n' f1c66bd0fafab864dde2bf3cb2ff60df860fda04110b1486eabade0201541244 "${prior[0]}" | sha256sum -c
-          printf '%s  %s\n' dc14f952af6a3a08a823b96fa1997f846c5ae40415b1bce947944e47b1adf770 "${man[0]}" | sha256sum -c
-          cp "${man[0]}" ../VANTAGE-BASE-MANIFEST.txt
-          cp .config "$RUNNER_TEMP/vantage-prior.config"
-          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > ../VANTAGE-BASE-APK.txt
-          test "$(wc -l < ../VANTAGE-BASE-APK.txt)" -eq 454
-          make package/feeds/vantage/luci-app-vantage/clean V=s
-          python3 ../scripts/prepare-openonu-vantage-fix.py . | tee ../FORMAL-VANTAGE-FIX.txt
-          # Remove only exact superseded Vantage app/translation APKs and old image;
-          # retaining the old kernel, toolchain, ABI and all other package artifacts.
-          find bin -type f \( -name 'luci-app-vantage-1.4.1-r1.apk' -o -name 'luci-i18n-vantage-zh-cn-1.4.1-r1.apk' \) -delete
-          rm "${prior[0]}" "${man[0]}"
-          make package/feeds/vantage/luci-app-vantage/compile -j2 V=s
-          make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
-          cmp .config "$RUNNER_TEMP/vantage-prior.config"
-          cp tmp/.packageinfo ../FORMAL-PACKAGEINFO.txt
-          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > ../VANTAGE-FINAL-APK.txt
-          python3 - <<'VANTAGE_APK_DIFF'
-          from pathlib import Path
-          import re
-          def parse(name):
-              return {p:h for h,p in (x.split('  ',1) for x in Path(name).read_text().splitlines())}
-          a,b=map(parse,('../VANTAGE-BASE-APK.txt','../VANTAGE-FINAL-APK.txt'))
-          assert len(a)==len(b)==454,(len(a),len(b))
-          pattern=r'/(luci-app-vantage|luci-i18n-vantage-zh-cn)-1\.4\.1-r([12])\.apk$'
-          old={p:h for p,h in a.items() if re.search(pattern,p)}
-          new={p:h for p,h in b.items() if re.search(pattern,p)}
-          assert len(old)==len(new)==2,(old,new)
-          assert all(p.endswith('-r1.apk') for p in old) and all(p.endswith('-r2.apk') for p in new),(old,new)
-          assert {p:h for p,h in a.items() if p not in old}=={p:h for p,h in b.items() if p not in new},'non-Vantage APK changed'
-          print('PASS 452 other signed APK files byte-identical; only Vantage app and Chinese translation replaced')
-          Path('../FORMAL-VANTAGE-FIX.txt').open('a').write('PASS 452 other signed APK files byte-identical; only Vantage app and Chinese translation replaced\n')
-          VANTAGE_APK_DIFF
-          printf '%s\n' 'PASS original build .config byte-identical, Vantage-only package rebuild and image' >> ../FORMAL-REAUDIT.txt
+          grep -Fx 'LINUX_VERSION-6.18 = .66' openwrt/target/linux/generic/kernel-6.18
+          sha256sum -c docs/openonu-r4-source.sha256
 
       - name: 编译（第 3 段：编完）
-        if: ${{ !contains(github.event.head_commit.message, '[reaudit-51866370922]') && !contains(github.event.head_commit.message, '[vantage-fix-51866370922]') }}
         run: |
           cd openwrt
           set +e
@@ -1002,8 +1061,8 @@ jobs:
 
       - name: 核心 UBI 审计与同批离线包验收
         env:
-          REAUDIT: ${{ contains(github.event.head_commit.message, '[reaudit-51866370922]') }}
-          VANTAGE_FIX: ${{ contains(github.event.head_commit.message, '[vantage-fix-51866370922]') }}
+          REAUDIT: 'false'
+          VANTAGE_FIX: 'false'
         run: |
           bash scripts/audit-openonu-final.sh
 
@@ -1011,7 +1070,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-audit-failure-${{ github.run_attempt }}
+          name: openonu-r4-audit-failure-${{ github.run_attempt }}
           path: |
             CORE-FIT.txt
             FIT-SIZE.txt
@@ -1056,7 +1115,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp docs/openonu-r2-build-contract.md FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md docs/openonu-r4-build-contract.md docs/openonu-build-request.json docs/openonu-r4-source.sha256 FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -1072,7 +1131,7 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-candidate-full-and-offline-apk
+          name: openonu-r4-candidate-full-and-offline-apk
           path: release/
           if-no-files-found: error
           retention-days: 7
@@ -1081,7 +1140,7 @@ jobs:
       - name: 单独上传刷机文件
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-candidate-firmware
+          name: openonu-r4-candidate-firmware
           path: release/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -1089,7 +1148,50 @@ jobs:
       - name: 单独上传同批离线 APK
         uses: actions/upload-artifact@v4
         with:
-          name: openonu-btf-npu-candidate-optional-apk
+          name: openonu-r4-candidate-optional-apk
           path: release/apk/
+          if-no-files-found: error
+          retention-days: 7
+
+  native_final:
+    name: Mandatory final true ARM64 AGH and OAF runtime gate on exact new FIT
+    needs: [stage1, stage3]
+    if: always() && ((needs.stage1.result == 'success' && needs.stage1.outputs.done == 'true') || needs.stage3.result == 'success')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: openonu-r4-candidate-firmware
+          path: native-final/firmware
+      - name: Verify exact firmware SHA and actual native AGH startup and OAF RPC
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          sha256sum -c docs/openonu-r4-source.sha256
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends u-boot-tools squashfs-tools iproute2 curl python3
+          (cd native-final/firmware && sha256sum -c SHA256SUMS.txt)
+          mapfile -t images < <(find native-final/firmware -type f -name '*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb')
+          test "${#images[@]}" = 1
+          itb="${images[0]}"
+          tmp="$RUNNER_TEMP/openonu-final-agh-arm64"
+          mkdir -p "$tmp"
+          dumpimage -l "$itb" | tee "$tmp/fit.txt"
+          index="$(python3 scripts/openonu-fit-index.py "$tmp/fit.txt" rootfs)"
+          dumpimage -T flat_dt -p "$index" -o "$tmp/rootfs.squashfs" "$itb"
+          sudo unsquashfs -strict-errors -no-progress -d "$tmp/rootfs" "$tmp/rootfs.squashfs"
+          bash scripts/test-openonu-agh-native.sh "$tmp/rootfs" | tee native-final/firmware/AGH-ARM64-FINAL.txt
+          grep -F 'PASS real native procd/ujail' native-final/firmware/AGH-ARM64-FINAL.txt
+          sudo bash scripts/prepare-native-root.sh "$tmp/rootfs" "$tmp/oaf-rpc-root"
+          sudo bash scripts/native-rpc-gate.sh "$tmp/oaf-rpc-root" | tee native-final/firmware/OAF-ARM64-FINAL.txt
+          grep -F 'PASS true ARM64 native ubusd peer identity and socket handshake' native-final/firmware/OAF-ARM64-FINAL.txt
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' native-final/firmware/OAF-ARM64-FINAL.txt
+          (cd native-final/firmware && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openonu-r4-native-verified-firmware
+          path: native-final/firmware/
           if-no-files-found: error
           retention-days: 7
