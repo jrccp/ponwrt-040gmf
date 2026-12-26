@@ -32,7 +32,13 @@ tmp="$(mktemp -d)"; r="$tmp/root"
 mkdir "$r" "$tmp/upper" "$tmp/work"
 pids=()
 cleanup() {
+    local rc=$?
     set +e
+    if ((rc!=0)); then
+        echo "AGH native test failed rc=$rc; private fixture diagnostics" >&2
+        tail -100 "$tmp/procd.log" "$tmp/ubusd.log" "$tmp/syslog.log" >&2 || true
+        chroot "$r" /bin/ubus call service list '{"name":"adguardhome","verbose":true}' >&2 || true
+    fi
     [[ -x "$r/etc/init.d/adguardhome" ]] && chroot "$r" /etc/init.d/adguardhome stop >/dev/null 2>&1
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null; done
@@ -62,13 +68,13 @@ EOF
 chroot "$r" /bin/mkdir -p /var/run/ubus /var/lock /tmp/.uci /tmp/lock
 # Use a private local syslog sink and keep TCP/UDP 53 occupied to prove AGH
 # does not steal the existing DNS service during setup. No external uplink.
-python3 -u - "$r/dev/log" "$tmp/sink-ready" <<'PY' &
+python3 -u - "$r/dev/log" "$tmp/sink-ready" >"$tmp/syslog.log" 2>&1 <<'PY' &
 import os,socket,sys,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);s.bind(sys.argv[1]);os.chmod(sys.argv[1],0o666)
 t=socket.socket(socket.AF_INET,socket.SOCK_STREAM);t.bind(('127.0.0.1',53));t.listen()
 u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.bind(('127.0.0.1',53))
 open(sys.argv[2],'w').close()
-while True: s.recv(65536)
+while True: print(s.recv(65536).decode("utf-8","replace"),flush=True)
 PY
 pids+=("$!")
 for _ in {1..30};do [[ -f "$tmp/sink-ready" ]] && break;sleep .2;done
@@ -76,7 +82,7 @@ for _ in {1..30};do [[ -f "$tmp/sink-ready" ]] && break;sleep .2;done
 chroot "$r" /sbin/ubusd -s /var/run/ubus/ubus.sock >"$tmp/ubusd.log" 2>&1 & pids+=("$!")
 for _ in {1..30};do [[ -S "$r/tmp/run/ubus/ubus.sock" ]] && break;sleep .2;done
 [[ -S "$r/tmp/run/ubus/ubus.sock" ]]
-chroot "$r" /sbin/procd -S -d 2 -s /var/run/ubus/ubus.sock >"$tmp/procd.log" 2>&1 & pids+=("$!")
+chroot "$r" /sbin/procd -S -d 3 -s /var/run/ubus/ubus.sock >"$tmp/procd.log" 2>&1 & pids+=("$!")
 procd_pid="${pids[-1]}"
 ubus() { chroot "$r" /bin/ubus "$@"; }
 for _ in {1..30};do ubus -v list service >/dev/null 2>&1 && break;sleep .2;done
@@ -84,6 +90,11 @@ ubus -v list service >/dev/null
 svc() { chroot "$r" /etc/init.d/adguardhome "$@"; }
 migrate() { chroot "$r" /bin/sh /etc/uci-defaults/zz-jrccp-adguardhome-autostart-r2; }
 uci() { chroot "$r" /sbin/uci "$@"; }
+# procd's trigger_event() is reached by service.event, not ubus broadcast.
+# Send only the synthetic netifd interface-up service event; no direct start.
+emit_lan_up() {
+    ubus call service event '{"type":"interface.lan.up","data":{"interface":"lan"}}'
+}
 wait_http() {
     local i
     for i in {1..60}; do curl --noproxy '*' -fsSL --max-time 2 http://192.0.2.185:8080/ >/dev/null 2>&1 && return 0;sleep .5;done
@@ -103,7 +114,7 @@ if svc running;then echo 'AGH started without LAN readiness' >&2;exit 1;fi
 ubus call service list '{"name":"adguardhome","verbose":true}' >"$tmp/deferred.json"
 grep -q 'interface' "$tmp/deferred.json"
 touch "$r/tmp/jrccp-lan-ready"
-ubus send interface.lan.up '{"interface":"lan"}'
+emit_lan_up
 wait_http
 svc running
 # Confirm real kernel credentials and separate jail mount namespace on the
@@ -210,7 +221,7 @@ sha256sum "$r/etc/adguardhome/adguardhome.yaml" > "$tmp/retained-before.sha"
 migrate; sha256sum -c "$tmp/retained-before.sha"; svc enabled
 if svc running;then echo 'retained AGH started before interface-up' >&2;exit 1;fi
 touch "$r/tmp/jrccp-lan-ready"
-ubus send interface.lan.up '{"interface":"lan"}'
+emit_lan_up
 wait_http; svc running; assert_dns retained-same-boot
 grep -q 'fixture-user' "$r/etc/adguardhome/adguardhome.yaml"
 # Subsequent native boot handler, with links already present. No manual start.
@@ -221,7 +232,7 @@ migrate; sha256sum -c "$tmp/before.sha"
 svc boot
 if svc running;then echo 'AGH started before interface-up on next boot' >&2;exit 1;fi
 touch "$r/tmp/jrccp-lan-ready"
-ubus send interface.lan.up '{"interface":"lan"}'
+emit_lan_up
 wait_http; svc running; assert_dns retained-next-boot
 grep -q '5353' "$r/etc/adguardhome/adguardhome.yaml"
 grep -q 'fixture-user' "$r/etc/adguardhome/adguardhome.yaml"
@@ -235,7 +246,7 @@ uci set adguardhome.config.enabled=0;uci commit adguardhome
 rm "$r/etc/rc.d/S19adguardhome" "$r/etc/rc.d/K89adguardhome"
 migrate
 [[ ! -e "$r/etc/rc.d/S19adguardhome" && ! -e "$r/etc/rc.d/K89adguardhome" ]]
-ubus send interface.lan.up '{"interface":"lan"}'
+emit_lan_up
 sleep 6
 if svc running;then echo 'disabled retained AGH revived' >&2;exit 1;fi
 if ss -H -lnt | grep -Eq ':(8080|5353) ' || ss -H -lnu | grep -Eq ':5353 '; then

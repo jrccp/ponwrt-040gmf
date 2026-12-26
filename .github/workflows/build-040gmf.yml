@@ -59,7 +59,7 @@ jobs:
         id: selection
         run: |
           set -Eeuo pipefail
-          jq -e '.revision==9 and .baseline_commit=="f9e38329d15b6a8dfac934b938e63ae8c85e6929" and .complete_integration==true and .native_preflight_required==true and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
+          jq -e '.revision==10 and .baseline_commit=="f9e38329d15b6a8dfac934b938e63ae8c85e6929" and .complete_integration==true and .native_preflight_required==true and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
           sha256sum -c docs/ponwrt-r4-source.sha256
           # No previous-firmware cache is authorized.
           echo 'resume=false' >> "$GITHUB_OUTPUT"
