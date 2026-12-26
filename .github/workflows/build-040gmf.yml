@@ -59,7 +59,7 @@ jobs:
         id: selection
         run: |
           set -Eeuo pipefail
-          jq -e '.revision==12 and .baseline_commit=="f9e38329d15b6a8dfac934b938e63ae8c85e6929" and .complete_integration==true and .native_preflight_required==true and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
+          jq -e '.revision==13 and .baseline_commit=="f9e38329d15b6a8dfac934b938e63ae8c85e6929" and .complete_integration==true and .native_preflight_required==true and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
           sha256sum -c docs/ponwrt-r4-source.sha256
           # No previous-firmware cache is authorized.
           echo 'resume=false' >> "$GITHUB_OUTPUT"
@@ -68,13 +68,13 @@ jobs:
         run: python3 scripts/test-ponwrt-fit-index.py
 
   native_preflight:
-    name: Mandatory true ARM64 AGH startup and ujail preflight
+    name: Mandatory true ARM64 AGH startup, ujail and OAF RPC preflight
     needs: plan
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Retrieve pinned native AGH sources and verified R3 FIT
+      - name: Verify pinned native AGH/OAF sources and verified R3 FIT
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -110,10 +110,16 @@ jobs:
           sudo unsquashfs -strict-errors -no-progress -d "$tmp/rootfs" "$tmp/rootfs.squashfs"
           bash scripts/test-ponwrt-agh-native.sh "$tmp/rootfs" "$tmp/openwrt/package/wood/adguardhome/files" | tee "$RUNNER_TEMP/AGH-ARM64-PREFLIGHT.txt"
           grep -F 'PASS real native procd/ujail' "$RUNNER_TEMP/AGH-ARM64-PREFLIGHT.txt"
+          sudo bash scripts/prepare-native-root.sh "$tmp/rootfs" "$tmp/oaf-rpc-root"
+          printf '%s  %s\n' 10f6a425f4ecbd9d62a3b398ece943c0c0070f5074078caaf27bafdba280e1d6 "$tmp/oaf-rpc-root/usr/bin/oafd" | sha256sum -c
+          sudo bash scripts/native-rpc-gate.sh "$tmp/oaf-rpc-root" | tee "$RUNNER_TEMP/OAF-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' "$RUNNER_TEMP/OAF-ARM64-PREFLIGHT.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: ponwrt-r77-r4-arm64-preflight-evidence
-          path: ${{ runner.temp }}/AGH-ARM64-PREFLIGHT.txt
+          path: |
+            ${{ runner.temp }}/AGH-ARM64-PREFLIGHT.txt
+            ${{ runner.temp }}/OAF-ARM64-PREFLIGHT.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -409,35 +415,17 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/npu-browser/node_modules" NPU_CHROMIUM_MODULE="$RUNNER_TEMP/npu-browser/node_modules/@sparticuz/chromium/build/index.js" node scripts/test-ponwrt-npu-browser.cjs openwrt
           touch "$RUNNER_TEMP/jrccp-r4-npu-browser.pass"
 
-      - name: Preflight actual OAF daemon RPC on exact verified R3 FIT before full compile
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ponwrt-r77-r4-arm64-preflight-evidence
+          path: ${{ runner.temp }}/native-preflight-evidence
+      - name: Verify required actual ARM64 AGH and OAF evidence before full compile
         run: |
           set -Eeuo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support u-boot-tools squashfs-tools iproute2 curl unzip python3
-          sudo update-binfmts --enable qemu-aarch64
-          grep -qE '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
-          tmp="$RUNNER_TEMP/ponwrt-r3-native-preflight"
-          mkdir -p "$tmp"
-          gh api repos/jrccp/ponwrt-040gmf/actions/artifacts/17892052523/zip > "$tmp/firmware.zip"
-          printf '%s  %s\n' 3702ff059eaa27bc04a82d070a41210ea33f6014a3e6c5e6bd2ed5fea4201096 "$tmp/firmware.zip" | sha256sum -c
-          unzip -tq "$tmp/firmware.zip"
-          unzip -q "$tmp/firmware.zip" -d "$tmp/artifact"
-          mapfile -t images < <(find "$tmp/artifact" -type f -name '*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb')
-          test "${#images[@]}" = 1
-          itb="${images[0]}"
-          printf '%s  %s\n' 1cb701048748b18d5f4109603a60731f490167d3c306f82e69e835c9aacded1a "$itb" | sha256sum -c
-          dumpimage -l "$itb" | tee "$tmp/fit.txt"
-          index="$(python3 scripts/ponwrt-fit-index.py "$tmp/fit.txt" rootfs)"
-          dumpimage -T flat_dt -p "$index" -o "$tmp/rootfs.squashfs" "$itb"
-          sudo unsquashfs -strict-errors -no-progress -d "$tmp/rootfs" "$tmp/rootfs.squashfs"
-          # ARM64 AGH preflight is a required successful upstream job; OAF retains its actual native RPC gate here.
-          sudo bash scripts/prepare-native-root.sh "$tmp/rootfs" "$(command -v qemu-aarch64-static)" "$tmp/oaf-rpc-root"
-          printf '%s  %s\n' 10f6a425f4ecbd9d62a3b398ece943c0c0070f5074078caaf27bafdba280e1d6 "$tmp/oaf-rpc-root/usr/bin/oafd" | sha256sum -c
-          sudo bash scripts/native-rpc-gate.sh "$tmp/oaf-rpc-root"
+          grep -F 'PASS real native procd/ujail' "$RUNNER_TEMP/native-preflight-evidence/AGH-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS true ARM64 native ubusd peer identity and socket handshake' "$RUNNER_TEMP/native-preflight-evidence/OAF-ARM64-PREFLIGHT.txt"
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' "$RUNNER_TEMP/native-preflight-evidence/OAF-ARM64-PREFLIGHT.txt"
           touch "$RUNNER_TEMP/jrccp-r4-native-runtime.pass"
-          sudo rm -rf -- "$tmp"
 
       - name: Stage fixed matching OAF driver, daemon and LuCI source
         run: |
@@ -1169,9 +1157,7 @@ jobs:
           done
           test -s "$root/usr/lib/lua/luci/i18n/oaf.zh-cn.lmo"
           printf '%s  %s\n' 67c951f6bf40a4c23976ae969a529e7939257d55c1bdd7faf0d9bc4173868474 "$root/etc/appfilter/feature_cn.cfg" | sha256sum -c
-          sudo bash ../scripts/prepare-native-root.sh "$root" "$(command -v qemu-aarch64-static)" "$RUNNER_TEMP/final-oaf-rpc"
-          sudo bash ../scripts/native-rpc-gate.sh "$RUNNER_TEMP/final-oaf-rpc" | tee -a ../FORMAL-R77-WEB.txt
-          sudo rm -rf -- "$RUNNER_TEMP/final-oaf-rpc"
+          # Actual ARM64 OAF daemon save/readback/restart is a required native_final gate on this exact FIT.
           python3 ../scripts/audit-ponwrt-luci-i18n.py "$root" ../FORMAL-IMAGE-PACKAGES.txt "$apk" bin | tee -a ../FORMAL-R77-WEB.txt
           python3 ../scripts/test-ponwrt-runtime-smoke.py "$root" | tee -a ../FORMAL-R77-WEB.txt
           module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
@@ -1372,7 +1358,7 @@ jobs:
 
 
   native_final:
-    name: Mandatory final true ARM64 AGH runtime gate on exact new FIT
+    name: Mandatory final true ARM64 AGH and OAF runtime gate on exact new FIT
     needs: [stage3]
     if: needs.stage3.result == 'success'
     runs-on: ubuntu-24.04-arm
@@ -1383,7 +1369,7 @@ jobs:
         with:
           name: ponwrt-r77-complete-r4-candidate-firmware
           path: native-final/firmware
-      - name: Verify exact firmware SHA and actual native AGH startup
+      - name: Verify exact firmware SHA and actual native AGH startup and OAF RPC
         run: |
           set -Eeuo pipefail
           test "$(uname -m)" = aarch64
@@ -1402,6 +1388,10 @@ jobs:
           sudo unsquashfs -strict-errors -no-progress -d "$tmp/rootfs" "$tmp/rootfs.squashfs"
           bash scripts/test-ponwrt-agh-native.sh "$tmp/rootfs" | tee native-final/firmware/AGH-ARM64-FINAL.txt
           grep -F 'PASS real native procd/ujail' native-final/firmware/AGH-ARM64-FINAL.txt
+          sudo bash scripts/prepare-native-root.sh "$tmp/rootfs" "$tmp/oaf-rpc-root"
+          sudo bash scripts/native-rpc-gate.sh "$tmp/oaf-rpc-root" | tee native-final/firmware/OAF-ARM64-FINAL.txt
+          grep -F 'PASS true ARM64 native ubusd peer identity and socket handshake' native-final/firmware/OAF-ARM64-FINAL.txt
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' native-final/firmware/OAF-ARM64-FINAL.txt
           (cd native-final/firmware && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:

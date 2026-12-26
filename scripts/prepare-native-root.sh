@@ -1,7 +1,18 @@
 #!/bin/bash
 set -euo pipefail
-# Input exact signed-image rootfs, binary qemu-aarch64-static, private temporary output.
-input=$(realpath "${1:?verified FIT rootfs}"); qemu=$(realpath "${2:?qemu static}"); output=${3:?new directory}; [[ ! -e "$output" ]]; mkdir -p "$output"/{bin,sbin,lib,usr/bin,usr/lib,etc/config,etc/appfilter,tmp,var/run/ubus,dev,proc/sys/oaf}
+# Input exact verified FIT rootfs, private temporary native ARM64 output.
+input=$(realpath "${1:?verified FIT rootfs}"); output=${2:?new directory}
+[[ "$input" != / && ! -e "$output" && $(uname -m) == aarch64 ]]
+mkdir -p "$output"/{bin,sbin,lib,usr/bin,usr/lib,etc/config,etc/appfilter,etc/modules.d,tmp/.uci,var/run/ubus,var/lock,dev,proc}
+# ubusd requires real passwd/group identity for SO_PEERCRED. Only the clean
+# FIT account databases are copied (not /etc/shadow or runtime user data).
+cp -aL "$input/etc/passwd" "$input/etc/group" "$output/etc/"
+awk -F: '$1=="root" && $3==0 {found=1} END{exit !found}' "$output/etc/passwd"
+awk -F: '$1=="root" && $3==0 {found=1} END{exit !found}' "$output/etc/group"
+# Native BusyBox supplies only the basic shell/file operations used by UCI.
+# Do not install module loading tools, hnat scripts, sysfs, procfs or devices.
+cp -aL "$input/bin/busybox" "$output/bin/busybox"
+for app in sh rm cat grep mkdir echo sleep; do ln -s busybox "$output/bin/$app"; done
 # Copy only runtime dependencies, real daemon, UCI and firewall fixture, not entire system.
 cp -a "$input/lib/"*.so* "$output/lib/"
 cp -a "$input/usr/lib/"libjson-c.so* "$output/usr/lib/"
@@ -12,7 +23,6 @@ cp -aL "$input/usr/bin/oafd" "$output/usr/bin/oafd"
 cp -a "$input/etc/config/"{appfilter,user_info,firewall} "$output/etc/config/"
 cp -aL "$input/etc/appfilter/feature_cn.cfg" "$output/etc/appfilter/feature.cfg"
 ln -s /etc/appfilter/feature.cfg "$output/tmp/feature.cfg"
-cp "$qemu" "$output/qemu"; chmod 755 "$output/qemu"
 # Only disposable UCI fixture, not image or device: avoid module insertion and filtering.
 python3 - "$output/etc/config/appfilter" <<'PY'
 from pathlib import Path
