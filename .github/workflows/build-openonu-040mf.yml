@@ -132,7 +132,7 @@ jobs:
           grep -Fx 'static bool xgpon_rx_overrun_recovery = true;' package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
           grep -Fx 'module_param(xgpon_rx_overrun_recovery, bool, 0644);' package/pon/airoha-xpon/src/airoha-xpon-xgpon.c
           python3 ../scripts/test-audit-openonu-040-native.py
-          python3 ../scripts/test-audit-openonu-pon-targets.py
+          python3 ../scripts/test-audit-openonu-pon-targets.py target/linux/airoha/base-files/etc/board.d/03_pon_data
           python3 ../scripts/prepare-openonu-pon-target-guard.py .
           python3 ../scripts/test-openonu-pon-target-guard.py .
           grep -Fx 'PKG_VERSION:=20261124' package/firmware/linux-firmware/Makefile
