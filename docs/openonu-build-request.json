@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "branch": "040mf-openonu-r4-20261227",
   "baseline_commit": "68b62c5c4d0beddfc454aa0b5ea40bc9d5352fa6",
   "baseline_run_id": 51892107875,
@@ -23,5 +23,9 @@
     "scope": "OAF 6.1.8 daemon protocol only; not OpenONU kernel/ABI/device evidence; exact new OpenONU FIT native_final mandatory"
   },
   "previous_build_tree_authorized": false,
-  "public_release_authorized": false
+  "public_release_authorized": false,
+  "oaf_strict_kbuild_required": true,
+  "oaf_strict_patch_sha256": "ccf2645f484791b3b8d3afdbc0de93fd57e79dc143386999ed56721f7e9d1cfa",
+  "failed_run_id": 51983255453,
+  "oaf_strict_test_scope": "Exact official Linux 6.18.66 / GCC 15.3.0 ARM64 relocatable object; not OpenONU vendor kernel module ABI; final same-build BTF and signed package gates mandatory"
 }

@@ -1,0 +1,766 @@
+diff --git a/oaf/src/af_client.c b/oaf/src/af_client.c
+index 0102a26..ec78ab6 100644
+--- a/oaf/src/af_client.c
++++ b/oaf/src/af_client.c
+@@ -34,8 +34,6 @@ DEFINE_RWLOCK(af_client_lock);
+ u32 total_client = 0;
+ struct list_head af_client_list_table[MAX_AF_CLIENT_HASH_SIZE];
+ 
+-int af_send_msg_to_user(char *pbuf, uint16_t len);
+-extern char *ipv6_to_str(const struct in6_addr *addr, char *str);
+ 
+ static void init_client_timer(af_client_info_t *client);
+ static void stop_client_timer(af_client_info_t *client);
+@@ -94,7 +92,7 @@ void af_client_list_reset_report_num(void)
+ 	AF_CLIENT_UNLOCK_W();
+ }
+ 
+-int get_mac_hash_code(unsigned char *mac)
++static int get_mac_hash_code(unsigned char *mac)
+ {
+ 	if (!mac)
+ 		return 0;
+@@ -222,7 +220,7 @@ void check_client_expire(void)
+ }
+ 
+ #define MAX_EXPIRED_VISIT_INFO_COUNT 10
+-void flush_expired_visit_info(af_client_info_t *node)
++static __maybe_unused void flush_expired_visit_info(af_client_info_t *node)
+ {
+ 	int i;
+ 	int count = 0;
+@@ -259,7 +257,7 @@ void flush_expired_visit_info(af_client_info_t *node)
+ 	}
+ }
+ 
+-int __af_visit_info_report(af_client_info_t *node)
++static int __af_visit_info_report(af_client_info_t *node)
+ {
+ 	unsigned char mac_str[32] = {0};
+ 	unsigned char ip_str[32] = {0};
+@@ -331,7 +329,7 @@ static inline int get_packet_dir(struct net_device *in)
+ 
+ 
+ 
+-void af_update_client_status(af_client_info_t *node)
++static void af_update_client_status(af_client_info_t *node)
+ {
+ 	if (node->last_flow.down_bytes > 0){
+ 		node->period_flow.down_bytes += (node->flow.down_bytes - node->last_flow.down_bytes);
+@@ -471,8 +469,6 @@ static u_int32_t af_client_hook2(unsigned int hook,
+ 								 int (*okfn)(struct sk_buff *))
+ {
+ #endif
+-	struct ethhdr *ethhdr = NULL;
+-	unsigned char smac[ETH_ALEN];
+ 	af_client_info_t *nfc = NULL;
+ 	int pkt_dir = 0;
+ 	struct iphdr *iph = NULL;
+@@ -600,7 +596,7 @@ static void client_timer_handler(unsigned long data)
+     mod_timer(&client->client_timer, jiffies + HZ * 2); 
+ }
+ 
+- void init_client_timer(af_client_info_t *client)
++static  void init_client_timer(af_client_info_t *client)
+ {
+     if (!client) {
+         AF_ERROR("init_client_timer: invalid client\n");
+@@ -616,7 +612,7 @@ static void client_timer_handler(unsigned long data)
+     mod_timer(&client->client_timer, jiffies + HZ * 1); 
+ }
+ 
+- void stop_client_timer(af_client_info_t *client)
++static  void stop_client_timer(af_client_info_t *client)
+ {
+ 	
+     if (!client) {
+diff --git a/oaf/src/af_client_fs.c b/oaf/src/af_client_fs.c
+index fcf22c4..1e09c8f 100644
+--- a/oaf/src/af_client_fs.c
++++ b/oaf/src/af_client_fs.c
+@@ -23,7 +23,8 @@
+ #include "cJSON.h"
+ #include "af_log.h"
+ #include "af_client.h"
+-extern char *ipv6_to_str(const struct in6_addr *addr, char *str);
++#include "app_filter.h"
++#include "af_client_fs.h"
+ 
+ extern struct list_head af_client_list_table[MAX_AF_CLIENT_HASH_SIZE];
+ struct af_client_iter_state
+@@ -186,9 +187,7 @@ static const struct proc_ops af_client_fops = {
+ static int af_visiting_seq_show(struct seq_file *s, void *v)
+ {
+     unsigned char mac_str[32] = {0};
+-    unsigned char ip_str[32] = {0};
+     static int index = 0;
+-	int i;
+     af_client_info_t *node = (af_client_info_t *)v;
+     if (v == SEQ_START_TOKEN)
+     {
+diff --git a/oaf/src/af_config.c b/oaf/src/af_config.c
+index 2add00c..a4f796b 100644
+--- a/oaf/src/af_config.c
++++ b/oaf/src/af_config.c
+@@ -75,7 +75,7 @@ clean
+ 	"op":3,
+ }
+ */
+-int af_config_handle(char *config, unsigned int len)
++static int af_config_handle(char *config, unsigned int len)
+ {
+ 	cJSON *config_obj = NULL;
+ 	cJSON *cmd_obj = NULL;
+diff --git a/oaf/src/af_conntrack.c b/oaf/src/af_conntrack.c
+index 44bf045..a446248 100644
+--- a/oaf/src/af_conntrack.c
++++ b/oaf/src/af_conntrack.c
+@@ -264,7 +264,7 @@ static const struct proc_ops af_conn_fops = {
+ 
+ #define AF_CONN_PROC_STR "af_conn"
+ 
+-int af_conn_init_procfs(void)
++static int af_conn_init_procfs(void)
+ {
+     struct proc_dir_entry *pde;
+     struct net *net = &init_net;
+@@ -278,7 +278,7 @@ int af_conn_init_procfs(void)
+     return 0;
+ }
+ 
+-void af_conn_remove_procfs(void)
++static void af_conn_remove_procfs(void)
+ {
+     struct net *net = &init_net;
+     remove_proc_entry(AF_CONN_PROC_STR, net->proc_net);
+diff --git a/oaf/src/af_log.c b/oaf/src/af_log.c
+index c6b28c3..fb8902a 100644
+--- a/oaf/src/af_log.c
++++ b/oaf/src/af_log.c
+@@ -138,6 +138,7 @@ static struct ctl_table oaf_table[] = {
+ };
+ #define OAF_SYS_PROC_DIR "oaf"
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
+ static struct ctl_table oaf_root_table[] = {
+ 	{
+ 		.procname	= OAF_SYS_PROC_DIR,
+@@ -148,6 +149,7 @@ static struct ctl_table oaf_root_table[] = {
+ 	},
+ 	{}
+ };
++#endif
+ static struct ctl_table_header *oaf_table_header;
+ 
+ 
+diff --git a/oaf/src/af_rule_config.c b/oaf/src/af_rule_config.c
+index 6f3b7b1..38aaf47 100644
+--- a/oaf/src/af_rule_config.c
++++ b/oaf/src/af_rule_config.c
+@@ -6,6 +6,8 @@
+ #include "app_filter.h"
+ #include "af_utils.h"
+ #include "af_log.h"
++#include "af_rule_config.h"
++#include "af_config.h"
+ 
+ #define AF_MAX_APP_TYPE_NUM 32
+ #define AF_MAX_APP_NUM 512
+@@ -21,7 +23,7 @@ extern u_int32_t g_update_jiffies;
+ 
+ char g_app_id_array[AF_MAX_APP_TYPE_NUM][AF_MAX_APP_NUM] = {0};
+ 
+-void af_show_app_status(void)
++static __maybe_unused void af_show_app_status(void)
+ {
+ 	int i, j;
+ 	for (i = 0; i < AF_MAX_APP_TYPE_NUM; i++)
+@@ -40,7 +42,7 @@ void af_show_app_status(void)
+ 	AF_DEBUG("\n\n\n");
+ }
+ 
+-int af_change_app_status(cJSON *data_obj, int status)
++static int af_change_app_status(cJSON *data_obj, int status)
+ {
+ 	int i;
+ 	int id;
+diff --git a/oaf/src/af_user_config.c b/oaf/src/af_user_config.c
+index a48252b..c13097f 100644
+--- a/oaf/src/af_user_config.c
++++ b/oaf/src/af_user_config.c
+@@ -9,6 +9,7 @@
+ #include "cJSON.h"
+ #include "af_whitelist_config.h"
+ #include "af_user_config.h"
++#include "af_config.h"
+ 
+ DEFINE_RWLOCK(af_mac_lock);
+ 
+@@ -89,7 +90,7 @@ af_mac_node_t *af_mac_add(unsigned char *mac)
+ 	return node;
+ }
+ 
+-int is_user_match_enable(void)
++static __maybe_unused int is_user_match_enable(void)
+ {
+ 	return total_mac > 0;
+ }
+diff --git a/oaf/src/af_utils.c b/oaf/src/af_utils.c
+index a79f611..b5b2ea0 100644
+--- a/oaf/src/af_utils.c
++++ b/oaf/src/af_utils.c
+@@ -83,7 +83,7 @@ void dump_str(char *name, unsigned char *p, int len)
+ 	strncpy(buf, p, len);
+ 	printk("[%s]\n", buf);
+ }
+-int isprint_char(unsigned char c)
++static int isprint_char(unsigned char c)
+ {
+     if (c >= 0x20 && c <= 0x7e)
+         return 1;
+@@ -173,7 +173,7 @@ static int skip_atoi(const char **s)
+ 	return i;
+ }
+ 
+-char *skip_spaces(const char *str)
++static char *oaf_skip_spaces(const char *str)
+ {
+ 	while (isspace(*str) && ((unsigned char )*str != 0xa0))
+ 		++str;
+@@ -195,8 +195,8 @@ static int k_vsscanf(const char *buf, const char *fmt, va_list args)
+ 	bool is_sign;
+ 	while (*fmt && *str) {
+ 		if (isspace(*fmt)) {
+-			fmt = skip_spaces(++fmt);
+-			str = skip_spaces(str);
++			fmt = oaf_skip_spaces(++fmt);
++			str = oaf_skip_spaces(str);
+ 		}
+ 
+ 		if (*fmt != '%' && *fmt) {
+@@ -258,7 +258,7 @@ static int k_vsscanf(const char *buf, const char *fmt, va_list args)
+ 			if (field_width == -1)
+ 				field_width = SHRT_MAX;
+ #endif
+-			str = skip_spaces(str);
++			str = oaf_skip_spaces(str);
+ 
+ 			while (*str && (!isspace(*str)  || ((unsigned char )*str == 0xA0) )&& field_width--)
+ 				*s++ = *str++;
+@@ -281,8 +281,10 @@ static int k_vsscanf(const char *buf, const char *fmt, va_list args)
+ 			break;
+ 		case 'i':
+ 			base = 0;
++			fallthrough;
+ 		case 'd':
+ 			is_sign = 1;
++			fallthrough;
+ 		case 'u':
+ 			break;
+ 		case '%':
+@@ -292,7 +294,7 @@ static int k_vsscanf(const char *buf, const char *fmt, va_list args)
+ 		default:
+ 			return num;
+ 		}
+-		str = skip_spaces(str);
++		str = oaf_skip_spaces(str);
+ 		digit = *str;
+ 		if (is_sign && digit == '-')
+ 			digit = *(str + 1);
+diff --git a/oaf/src/app_filter.c b/oaf/src/app_filter.c
+index dd957ef..d999baf 100644
+--- a/oaf/src/app_filter.c
++++ b/oaf/src/app_filter.c
+@@ -80,7 +80,7 @@ int hash_mac(unsigned char *mac)
+ 	return ((mac[0] ^ mac[1]) + (mac[2] ^ mac[3]) + (mac[4] ^ mac[5])) % MAX_AF_MAC_HASH_SIZE;
+ }
+ 
+-int __add_app_feature(char *feature, int appid, char *name, int proto, int src_port,
++static int __add_app_feature(char *feature, int appid, char *name, int proto, int src_port,
+ 					  port_info_t dport_info, char *host_url, char *request_url, char *dict, char *search_str, int ignore)
+ {
+ 	af_feature_node_t *node = NULL;
+@@ -149,7 +149,7 @@ int __add_app_feature(char *feature, int appid, char *name, int proto, int src_p
+ 	}
+ 	return 0;
+ }
+-int validate_range_value(char *range_str)
++static int validate_range_value(char *range_str)
+ {
+ 	if (!range_str)
+ 		return 0;
+@@ -170,7 +170,7 @@ int validate_range_value(char *range_str)
+ 	return 1;
+ }
+ 
+-int parse_range_value(char *range_str, range_value_t *range)
++static int parse_range_value(char *range_str, range_value_t *range)
+ {
+ 	char pure_range[128] = {0};
+ 	if (!validate_range_value(range_str))
+@@ -207,7 +207,7 @@ int parse_range_value(char *range_str, range_value_t *range)
+ 	return 0;
+ }
+ 
+-int parse_port_info(char *port_str, port_info_t *info)
++static int parse_port_info(char *port_str, port_info_t *info)
+ {
+ 	char *p = port_str;
+ 	char *begin = port_str;
+@@ -239,7 +239,7 @@ int parse_port_info(char *port_str, port_info_t *info)
+ 	return 0;
+ }
+ 
+-int af_match_port(port_info_t *info, int port)
++static int af_match_port(port_info_t *info, int port)
+ {
+ 	int i;
+ 	int with_not = 0;
+@@ -276,7 +276,7 @@ int af_match_port(port_info_t *info, int port)
+ 		return 0;
+ }
+ //[tcp;;443;baidu.com;;]
+-int add_app_feature(int appid, char *name, char *feature)
++static int add_app_feature(int appid, char *name, char *feature)
+ {
+ 	char proto_str[16] = {0};
+ 	char src_port_str[16] = {0};
+@@ -287,7 +287,6 @@ int add_app_feature(int appid, char *name, char *feature)
+ 	char dict[128] = {0};
+ 	int proto = IPPROTO_TCP;
+ 	int param_num = 0;
+-	int dst_port = 0;
+ 	int src_port = 0;
+ 	char tmp_buf[128] = {0};
+ 	int ignore = 0;
+@@ -373,7 +372,7 @@ int add_app_feature(int appid, char *name, char *feature)
+ 	return 0;
+ }
+ 
+-void af_init_feature(char *feature_str)
++static void af_init_feature(char *feature_str)
+ {
+ 	int app_id;
+ 	char app_name[128] = {0};
+@@ -419,8 +418,8 @@ void af_init_feature(char *feature_str)
+ 	{
+ 		if (*p == ',')
+ 		{
+-			if (p - begin > MAX_FEATURE_STR_LEN){
+-				printk("error, feature len error %d\n", p - len);
++			if (p - begin >= MAX_FEATURE_STR_LEN){
++				printk("error, feature len error %td\n", p - begin);
+ 				break;
+ 			}
+ 			memcpy((char *)feature, begin, p - begin);
+@@ -432,8 +431,8 @@ void af_init_feature(char *feature_str)
+ 	if (p != begin)
+ 	{
+ 		
+-		if (p - begin > MAX_FEATURE_STR_LEN){
+-			printk("error, feature len error %d\n", p - len);
++		if (p - begin >= MAX_FEATURE_STR_LEN){
++			printk("error, feature len error %td\n", p - begin);
+ 		}
+ 		else{
+ 			memcpy((char *)feature, begin, p - begin);
+@@ -447,7 +446,7 @@ void af_init_feature(char *feature_str)
+ 		kfree(feature_buf);
+ }
+ 
+-void load_feature_buf_from_file(char **config_buf)
++static void load_feature_buf_from_file(char **config_buf)
+ {
+ 	struct inode *inode = NULL;
+ 	struct file *fp = NULL;
+@@ -494,7 +493,7 @@ void load_feature_buf_from_file(char **config_buf)
+ 	filp_close(fp, NULL);
+ }
+ 
+-int load_feature_config(void)
++static __maybe_unused int load_feature_config(void)
+ {
+ 	char *feature_buf = NULL;
+ 	char *p;
+@@ -553,7 +552,7 @@ static void af_clean_feature_list(void)
+ 	feature_list_write_unlock();
+ }
+ 
+-void af_add_feature_msg_handle(char *data, int len)
++static void af_add_feature_msg_handle(char *data, int len)
+ {
+ 	char feature[MAX_FEATURE_LINE_LEN] = {0};
+ 	if (len <= 0 || len >= MAX_FEATURE_LINE_LEN){
+@@ -603,13 +602,12 @@ static unsigned char *read_skb(struct sk_buff *skb, unsigned int from, unsigned
+ 	return msg_buf;
+ }
+ 
+-int parse_flow_proto(struct sk_buff *skb, flow_info_t *flow)
++static int parse_flow_proto(struct sk_buff *skb, flow_info_t *flow)
+ {
+ 	unsigned char *ipp;
+ 	int ipp_len;
+ 	struct tcphdr *tcph = NULL;
+ 	struct udphdr *udph = NULL;
+-	struct nf_conn *ct = NULL;
+ 	struct iphdr *iph = NULL;
+ 	struct ipv6hdr *ip6h = NULL;
+ 	if (!skb)
+@@ -660,7 +658,7 @@ int parse_flow_proto(struct sk_buff *skb, flow_info_t *flow)
+ 	return -1;
+ }
+ 
+-int check_domain(char *h, int len)
++static int check_domain(char *h, int len)
+ {
+ 	int i;
+ 	for (i = 0; i < len; i++)
+@@ -676,7 +674,7 @@ int check_domain(char *h, int len)
+ 	return 1;
+ }
+ 
+-int dpi_https_proto(flow_info_t *flow)
++static int dpi_https_proto(flow_info_t *flow)
+ {
+ 	int i;
+ 	short url_len = 0;
+@@ -732,7 +730,7 @@ int dpi_https_proto(flow_info_t *flow)
+ 	return -1;
+ }
+ 
+-void dpi_http_proto(flow_info_t *flow)
++static void dpi_http_proto(flow_info_t *flow)
+ {
+ 	int i = 0;
+ 	int start = 0;
+@@ -868,7 +866,7 @@ static void dump_flow_info(flow_info_t *flow)
+ }
+ 
+ 
+-char *k_memstr(char *data, char *str, int size)
++static char *k_memstr(char *data, char *str, int size)
+ {
+ 	char *p;
+ 	char len = strlen(str);
+@@ -880,7 +878,7 @@ char *k_memstr(char *data, char *str, int size)
+ 	return NULL;
+ }
+ 
+-int af_match_by_pos(flow_info_t *flow, af_feature_node_t *node)
++static int af_match_by_pos(flow_info_t *flow, af_feature_node_t *node)
+ {
+ 	int i;
+ 	unsigned int pos = 0;
+@@ -927,7 +925,7 @@ int af_match_by_pos(flow_info_t *flow, af_feature_node_t *node)
+ 	return AF_FALSE;
+ }
+ 
+-int af_match_by_url(flow_info_t *flow, af_feature_node_t *node)
++static int af_match_by_url(flow_info_t *flow, af_feature_node_t *node)
+ {
+ 	char reg_url_buf[MAX_URL_MATCH_LEN] = {0};
+ 
+@@ -973,7 +971,7 @@ int af_match_by_url(flow_info_t *flow, af_feature_node_t *node)
+ 	return AF_FALSE;
+ }
+ 
+-int af_match_one(flow_info_t *flow, af_feature_node_t *node)
++static int af_match_one(flow_info_t *flow, af_feature_node_t *node)
+ {
+ 	int ret = AF_FALSE;
+ 	if (!flow || !node)
+@@ -1017,7 +1015,7 @@ int af_match_one(flow_info_t *flow, af_feature_node_t *node)
+ }
+ 
+ 
+-int af_match_quic(flow_info_t *flow)
++static int af_match_quic(flow_info_t *flow)
+ {
+ 	unsigned char *data;
+ 	unsigned char first_byte;
+@@ -1055,7 +1053,7 @@ int af_match_quic(flow_info_t *flow)
+ }
+ 
+ 
+-int match_feature(flow_info_t *flow)
++static int match_feature(flow_info_t *flow)
+ {
+ 	af_feature_node_t *n, *node;
+ 
+@@ -1080,7 +1078,7 @@ int match_feature(flow_info_t *flow)
+ }
+ 
+ 
+-int match_app_filter_user(af_client_info_t *client){
++static int match_app_filter_user(af_client_info_t *client){
+ 	if (!g_user_mode){ // auto mode
+ 		if (af_whitelist_mac_find(client->mac)){
+ 			AF_LMT_DEBUG("match whitelist mac = " MAC_FMT "\n", MAC_ARRAY(client->mac));
+@@ -1095,7 +1093,7 @@ int match_app_filter_user(af_client_info_t *client){
+ }
+ 
+ 
+-int match_app_filter_rule(int appid, af_client_info_t *client)
++static int match_app_filter_rule(int appid, af_client_info_t *client)
+ {
+ 	if (!match_app_filter_user(client))
+ 		return AF_FALSE;
+@@ -1136,7 +1134,7 @@ static int af_get_visit_index(af_client_info_t *node, int app_id)
+ 	return 0;
+ }
+ 
+-int af_update_client_app_info(af_client_info_t *node, int app_id, int drop)
++static int af_update_client_app_info(af_client_info_t *node, int app_id, int drop)
+ {
+ 	int index = -1;
+ 	if (!node)
+@@ -1158,8 +1156,7 @@ int af_update_client_app_info(af_client_info_t *node, int app_id, int drop)
+ 	return 0;
+ }
+ 
+-int af_send_msg_to_user(char *pbuf, uint16_t len);
+-int af_match_bcast_packet(flow_info_t *f)
++static __maybe_unused int af_match_bcast_packet(flow_info_t *f)
+ {
+ 	if (!f)
+ 		return 0;
+@@ -1168,7 +1165,7 @@ int af_match_bcast_packet(flow_info_t *f)
+ 	return 0;
+ }
+ 
+-int af_match_local_packet(flow_info_t *f)
++static int af_match_local_packet(flow_info_t *f)
+ {
+ 	if (!f)
+ 		return 0;
+@@ -1179,7 +1176,7 @@ int af_match_local_packet(flow_info_t *f)
+ 	return 0;
+ }
+ 
+-int update_url_visiting_info(af_client_info_t *client, flow_info_t *flow)
++static int update_url_visiting_info(af_client_info_t *client, flow_info_t *flow)
+ {
+ 	char *host = NULL;
+ 	unsigned int len = 0;
+@@ -1204,7 +1201,7 @@ int update_url_visiting_info(af_client_info_t *client, flow_info_t *flow)
+ }
+ 
+ 
+-int dpi_main(struct sk_buff *skb, flow_info_t *flow)
++static int dpi_main(struct sk_buff *skb, flow_info_t *flow)
+ {
+ 	dpi_http_proto(flow);
+ 	dpi_https_proto(flow);
+@@ -1213,7 +1210,7 @@ int dpi_main(struct sk_buff *skb, flow_info_t *flow)
+ 	return 0;
+ }
+ 
+-void af_get_smac(struct sk_buff *skb, u_int8_t *smac)
++static void af_get_smac(struct sk_buff *skb, u_int8_t *smac)
+ {
+ 	struct ethhdr *ethhdr = NULL;
+ 	ethhdr = eth_hdr(skb);
+@@ -1222,16 +1219,16 @@ void af_get_smac(struct sk_buff *skb, u_int8_t *smac)
+ 	else
+ 		memcpy(smac, &skb->cb[40], ETH_ALEN);
+ }
+-int is_ipv4_broadcast(uint32_t ip)
++static int is_ipv4_broadcast(uint32_t ip)
+ {
+ 	return (ip & 0x00FFFFFF) == 0x00FFFFFF;
+ }
+ 
+-int is_ipv4_multicast(uint32_t ip)
++static int is_ipv4_multicast(uint32_t ip)
+ {
+ 	return (ip & 0xF0000000) == 0xE0000000;
+ }
+-int af_check_bcast_ip(flow_info_t *f)
++static int af_check_bcast_ip(flow_info_t *f)
+ {
+ 
+ 	if (0 == f->src || 0 == f->dst)
+@@ -1252,9 +1249,8 @@ int af_check_bcast_ip(flow_info_t *f)
+ 	action: 0: accept, 1: drop
+ 	return: 0: no change, 1: change
+ */
+-u_int32_t check_app_action_changed(int action, u_int32_t app_id, af_client_info_t *client)
++static u_int32_t check_app_action_changed(int action, u_int32_t app_id, af_client_info_t *client)
+ {
+-	u_int8_t drop = 0;
+ 	int changed = 0;
+ 	u_int32_t max_jiffies = 30 * HZ;
+ 	u_int32_t interval_jiffies = jiffies - g_update_jiffies;
+@@ -1273,7 +1269,7 @@ u_int32_t check_app_action_changed(int action, u_int32_t app_id, af_client_info_
+ 	return changed;
+ }
+ 
+-u_int32_t app_filter_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
++static u_int32_t app_filter_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
+ {
+ 	flow_info_t flow;
+ 	af_conn_t *conn;
+@@ -1446,18 +1442,16 @@ EXIT:
+ }
+ 
+ 
+-u_int32_t app_filter_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
++static u_int32_t app_filter_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
+ {
+ 	unsigned long long total_packets = 0;
+ 	flow_info_t flow;
+-	u_int8_t smac[ETH_ALEN];
+ 	enum ip_conntrack_info ctinfo;
+ 	struct nf_conn *ct = NULL;
+ 	struct nf_conn_acct *acct;
+ 	af_client_info_t *client = NULL;
+ 	u_int32_t ret = NF_ACCEPT;
+ 	u_int32_t app_id = 0;
+-	u_int8_t drop = 0;
+ 	u_int8_t malloc_data = 0;
+ 
+ 	if (!strstr(dev->name, g_lan_ifname))
+@@ -1776,7 +1770,7 @@ static void oaf_timer_func(unsigned long ptr)
+ 	mod_timer(&oaf_timer, jiffies + OAF_TIMER_INTERVAL * HZ);
+ }
+ 
+-void init_oaf_timer(void)
++static void init_oaf_timer(void)
+ {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
+ 	timer_setup(&oaf_timer, oaf_timer_func, 0);
+@@ -1787,7 +1781,7 @@ void init_oaf_timer(void)
+ 	AF_INFO("init oaf timer...ok");
+ }
+ 
+-void fini_oaf_timer(void)
++static void fini_oaf_timer(void)
+ {
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 16, 0)
+ 	del_timer_sync(&oaf_timer);
+@@ -1891,7 +1885,7 @@ static void oaf_msg_rcv(struct sk_buff *skb)
+ 	}
+ }
+ 
+-int netlink_oaf_init(void)
++static int netlink_oaf_init(void)
+ {
+ 	struct netlink_kernel_cfg nl_cfg = {0};
+ 	nl_cfg.input = oaf_msg_rcv;
+diff --git a/oaf/src/app_filter.h b/oaf/src/app_filter.h
+index 9ad88d8..3876332 100644
+--- a/oaf/src/app_filter.h
++++ b/oaf/src/app_filter.h
+@@ -170,6 +170,8 @@ typedef struct flow_info{
+ 
+ 
+ 
++char *ipv6_to_str(const struct in6_addr *addr, char *str);
++int af_send_msg_to_user(char *pbuf, uint16_t len);
+ int regexp_match(char *reg, char *text);
+ int hash_mac(unsigned char *mac);
+ 
+diff --git a/oaf/src/cJSON.c b/oaf/src/cJSON.c
+index 7dcb2e5..7fde7e3 100644
+--- a/oaf/src/cJSON.c
++++ b/oaf/src/cJSON.c
+@@ -170,8 +170,8 @@ static const char *parse_string(cJSON *item,const char *str)
+ 					len=3;if (uc<0x80) len=1;else if (uc<0x800) len=2;ptr2+=len;
+ 					
+ 					switch (len) {
+-						case 3: *--ptr2 =((uc | 0x80) & 0xBF); uc >>= 6;
+-						case 2: *--ptr2 =((uc | 0x80) & 0xBF); uc >>= 6;
++						case 3: *--ptr2 =((uc | 0x80) & 0xBF); uc >>= 6; fallthrough;
++						case 2: *--ptr2 =((uc | 0x80) & 0xBF); uc >>= 6; fallthrough;
+ 						case 1: *--ptr2 =(uc | firstByteMark[len]);
+ 					}
+ 					ptr2+=len;ptr+=4;
+@@ -322,7 +322,7 @@ static char *print_array(cJSON *item,int depth)
+ 		len+=strlen(ret)+3;
+ 		out=(char*)cJSON_realloc(out,len);
+ 		ptr=out+strlen(out);
+-		ptr+=sprintf(ptr,ret);
++		ptr+=sprintf(ptr,"%s",ret);
+ 		if (child->next) {*ptr++=',';*ptr++=' ';*ptr=0;}
+ 		child=child->next;
+ 		cJSON_free(ret);
+@@ -384,9 +384,9 @@ static char *print_object(cJSON *item,int depth)
+ 		out=(char*)cJSON_realloc(out,len);
+ 		ptr=out+strlen(out);
+ 		for (i=0;i<depth;i++) *ptr++='\t';
+-		ptr+=sprintf(ptr,str);
++		ptr+=sprintf(ptr,"%s",str);
+ 		*ptr++=':';*ptr++='\t';
+-		ptr+=sprintf(ptr,ret);
++		ptr+=sprintf(ptr,"%s",ret);
+ 		if (child->next) *ptr++=',';
+ 		*ptr++='\n';*ptr=0;
+ 		child=child->next;
+diff --git a/oaf/src/cJSON.h b/oaf/src/cJSON.h
+index 97b701c..b0ead3f 100644
+--- a/oaf/src/cJSON.h
++++ b/oaf/src/cJSON.h
+@@ -80,6 +80,7 @@ extern cJSON *cJSON_CreateObject(void);
+ extern void cJSON_Minify(char *json);
+ // These utilities create an Array of count items.
+ extern cJSON *cJSON_CreateIntArray(int *numbers,int count);
++extern cJSON *cJSON_CreateStringArray(const char **strings,int count);
+ 
+ // Append item to the specified array/object.
+ extern void   cJSON_AddItemToArray(cJSON *array, cJSON *item);
+diff --git a/oaf/src/regexp.c b/oaf/src/regexp.c
+index 6d42d53..c4af2b0 100644
+--- a/oaf/src/regexp.c
++++ b/oaf/src/regexp.c
+@@ -3,7 +3,8 @@
+ #include <linux/types.h>
+ #include <linux/mm.h>
+ #include <linux/slab.h>
+-//#include "regexp.h"
++#include <linux/list.h>
++#include "app_filter.h"
+ 
+ typedef enum{CHAR, DOT, BEGIN, END, STAR, PLUS, QUES, LIST, TYPENUM}TYPE;
+ 
+@@ -221,10 +222,10 @@ static int matchques(RE *cur, RE *regexp, char *text)
+ }
+ 
+ static int (*matchfun[TYPENUM][2])(RE *, RE *, char *) = {
+-	0, 0, 0, 0, 0, 0, 0, 0,
+-	matchstar, matchstar_l,
+-	matchplus, matchplus_l,
+-	matchques, matchques,
++	{0, 0}, {0, 0}, {0, 0}, {0, 0},
++	{matchstar, matchstar_l},
++	{matchplus, matchplus_l},
++	{matchques, matchques},
+ };
+ 
+ static int matchhere(RE *regexp, char *text)
+@@ -261,7 +262,7 @@ int regexp_match(char *reg, char *text)
+ 	}
+ 
+ 	do{
+-		if(ret = matchhere(regexp, text))
++		if ((ret = matchhere(regexp, text)))
+ 		{
+ 			goto out;
+ 		}
+@@ -273,7 +274,7 @@ out:
+ }
+ 
+ 
+-void TEST_reg_func(char *reg, char * str, int ret)
++static void TEST_reg_func(char *reg, char * str, int ret)
+ {
+ 	
+ 	if (ret != regexp_match(reg, str)) {
+@@ -293,7 +294,7 @@ void TEST_reg_func(char *reg, char * str, int ret)
+ 	}
+ }
+ 
+-void TEST_regexp(void)
++static __maybe_unused void TEST_regexp(void)
+ {
+ 	TEST_reg_func(".*baidu.com$", "www.baidu.com", 1);
+ 	TEST_reg_func("^sina.com", "www.sina.com.cn", 0);

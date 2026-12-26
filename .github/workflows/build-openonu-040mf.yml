@@ -44,7 +44,7 @@ jobs:
       - name: Verify exact OpenONU R4 request and source manifest
         run: |
           set -Eeuo pipefail
-          jq -e '.revision==1 and .baseline_commit=="68b62c5c4d0beddfc454aa0b5ea40bc9d5352fa6" and .native_commit=="3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9" and .kernel=="6.18.66" and .branch=="040mf-openonu-r4-20261227" and .complete_integration==true and .native_preflight_required==true and .native_final_required==true and .previous_build_tree_authorized==false and .public_release_authorized==false and (has("resume_tree_key")|not)' docs/openonu-build-request.json
+          jq -e '.revision==2 and .oaf_strict_kbuild_required==true and .oaf_strict_patch_sha256=="ccf2645f484791b3b8d3afdbc0de93fd57e79dc143386999ed56721f7e9d1cfa" and .baseline_commit=="68b62c5c4d0beddfc454aa0b5ea40bc9d5352fa6" and .native_commit=="3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9" and .kernel=="6.18.66" and .branch=="040mf-openonu-r4-20261227" and .complete_integration==true and .native_preflight_required==true and .native_final_required==true and .previous_build_tree_authorized==false and .public_release_authorized==false and (has("resume_tree_key")|not)' docs/openonu-build-request.json
           sha256sum -c docs/openonu-r4-source.sha256
           python3 scripts/test-openonu-fit-index.py
 
@@ -437,6 +437,7 @@ jobs:
           touch "$RUNNER_TEMP/jrccp-openonu-r4-native-runtime.pass"
 
       - name: Stage fixed matching OAF driver, daemon and LuCI source
+        id: oaf_source
         run: |
           set -Eeuo pipefail
           git init -q "$RUNNER_TEMP/oaf-upstream"
@@ -453,7 +454,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends liblua5.4-0
           (cd scripts && python3 run-auth.py "$GITHUB_WORKSPACE/openwrt/package/wood/luci-app-oaf/luasrc/controller/appfilter.lua")
           (cd scripts && python3 run-feature.py "$GITHUB_WORKSPACE/openwrt/package/wood/luci-app-oaf/luasrc/model/cbi/appfilter/feature.lua")
-          git -C "$RUNNER_TEMP/oaf-upstream" apply --check "$GITHUB_WORKSPACE/openwrt/package/wood/open-app-filter/patches/900-jrccp-safe-defaults.patch"
+          # Exercise the actual two quilt patches in upstream-pinned source before full make.
+          for patch in 900-jrccp-safe-defaults.patch 910-jrccp-linux-6.18-strict-kbuild.patch; do
+            patch -d "$RUNNER_TEMP/oaf-upstream" --batch -p1 --dry-run < "$GITHUB_WORKSPACE/openwrt/package/wood/open-app-filter/patches/$patch"
+            patch -d "$RUNNER_TEMP/oaf-upstream" --batch -p1 < "$GITHUB_WORKSPACE/openwrt/package/wood/open-app-filter/patches/$patch"
+          done
+          python3 scripts/test-oaf-source.py "$RUNNER_TEMP/oaf-upstream"
           cd openwrt
           python3 - <<'ROOTFS_040'
           from pathlib import Path
@@ -465,6 +471,24 @@ jobs:
           p.write_text(s.replace(marker, marker.replace(old, old + ' mwan3 omcproxy miniupnpd dae daed honk lucky p910nd usbipd usbip-control-gateway usbip-control-watchdog')))
           ROOTFS_040
           touch "$RUNNER_TEMP/jrccp-openonu-r4-oaf-source.pass"
+
+      - name: Strict standalone ARM64 OAF Kbuild before full image compile
+        id: oaf_kbuild
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get install -y --no-install-recommends bc
+          bash scripts/test-openonu-oaf-strict-kbuild.sh "$RUNNER_TEMP/oaf-upstream" | tee FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
+          grep -Fx 'PASS strict ARM64 OAF 12 translation units and linked relocatable object; not vendor ABI proof' FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
+          touch "$RUNNER_TEMP/jrccp-openonu-r4-oaf-strict-kbuild.pass"
+
+      - name: Preserve standalone OAF Kbuild failure diagnostics
+        if: failure() && steps.oaf_kbuild.conclusion == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-r4-oaf-kbuild-failure-${{ github.run_attempt }}
+          path: FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 生成 .config（和上游发布流程相同的合并方式 + 本仓库配置）
         run: |
@@ -561,7 +585,7 @@ jobs:
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r2'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r3'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r4'),('luci-app-airoha-npu','package/wood/luci-app-airoha-npu/Makefile','1.0.1-r4'),('luci-app-mwan3','package/feeds/luci/luci-app-mwan3/Makefile','26.356.73733~b014e84-r2'),('luci-app-oaf','package/wood/luci-app-oaf/Makefile','6.1.4-r2'),('appfilter','package/wood/open-app-filter/Makefile','2026.04.20~569f93bfd56afc3ae8c21f13fc973926ff6629a5-r2'),('kmod-oaf','package/wood/open-app-filter/Makefile','<LINUX_VERSION>.2026.04.20~569f93bfd56afc3ae8c21f13fc973926ff6629a5-r2')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r2'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r3'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r4'),('luci-app-airoha-npu','package/wood/luci-app-airoha-npu/Makefile','1.0.1-r4'),('luci-app-mwan3','package/feeds/luci/luci-app-mwan3/Makefile','26.356.73733~b014e84-r2'),('luci-app-oaf','package/wood/luci-app-oaf/Makefile','6.1.4-r2'),('appfilter','package/wood/open-app-filter/Makefile','2026.04.20~569f93bfd56afc3ae8c21f13fc973926ff6629a5-r3'),('kmod-oaf','package/wood/open-app-filter/Makefile','<LINUX_VERSION>.2026.04.20~569f93bfd56afc3ae8c21f13fc973926ff6629a5-r3')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
@@ -614,6 +638,7 @@ jobs:
           path: |
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
             openwrt/logs/package/wood/luci-app-jrccp-multidial/
 
       - name: rootfs 覆盖文件（首启脚本 + Loyalsoldier geo 数据）
@@ -677,7 +702,7 @@ jobs:
       - name: 编译（第 1 段，最多 280 分钟，到点保存进度）
         id: make
         run: |
-          for witness in npu-browser native-runtime oaf-source; do test -f "$RUNNER_TEMP/jrccp-openonu-r4-$witness.pass"; done
+          for witness in npu-browser native-runtime oaf-source oaf-strict-kbuild; do test -f "$RUNNER_TEMP/jrccp-openonu-r4-$witness.pass"; done
           cd openwrt
           set +e
           timeout --signal=TERM 280m make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
@@ -694,6 +719,20 @@ jobs:
             exit 1
           fi
           df -h /
+
+      - name: Preserve full stage 1 compilation failure logs (no flashable image)
+        if: failure() && steps.make.conclusion == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-r4-stage1-compile-failure-${{ github.run_attempt }}
+          path: |
+            make-output.txt
+            openwrt/logs/package/wood/open-app-filter/compile.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 看一下要保存的大小
         run: |
@@ -715,6 +754,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
           key: openonu-r4-tree-${{ github.run_id }}-${{ github.run_attempt }}-s1
 
       - name: Verify fresh-build provenance in compiling job
@@ -779,7 +819,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp docs/openonu-r2-build-contract.md docs/openonu-r4-build-contract.md docs/openonu-build-request.json docs/openonu-r4-source.sha256 FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md docs/openonu-r4-build-contract.md docs/openonu-build-request.json docs/openonu-r4-source.sha256 FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt FORMAL-OPENONU-OAF-STRICT-KBUILD.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
@@ -878,6 +918,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
           key: ${{ needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
 
@@ -927,6 +968,20 @@ jobs:
           fi
           df -h /
 
+      - name: Preserve full stage 2 compilation failure logs (no flashable image)
+        if: failure() && steps.make.conclusion == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-r4-stage2-compile-failure-${{ github.run_attempt }}
+          path: |
+            make-output.txt
+            openwrt/logs/package/wood/open-app-filter/compile.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: 看一下要保存的大小
         run: |
           for d in openwrt openwrt/dl openwrt/tmp/go-build openwrt/build_dir openwrt/staging_dir openwrt/bin; do du -sh "$d" 2>/dev/null; done
@@ -946,6 +1001,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
           key: openonu-r4-tree-${{ github.run_id }}-${{ github.run_attempt }}-s2
 
   stage3:
@@ -1011,6 +1067,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
           key: ${{ needs.stage2.outputs.tree_key }}
           fail-on-cache-miss: true
 
@@ -1048,6 +1105,7 @@ jobs:
           sha256sum -c docs/openonu-r4-source.sha256
 
       - name: 编译（第 3 段：编完）
+        id: make
         run: |
           cd openwrt
           set +e
@@ -1058,6 +1116,20 @@ jobs:
             sh ../scripts/show-failed.sh ../make-output.txt
             exit 1
           fi
+
+      - name: Preserve full stage 3 compilation failure logs (no flashable image)
+        if: failure() && steps.make.conclusion == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openonu-r4-stage3-compile-failure-${{ github.run_attempt }}
+          path: |
+            make-output.txt
+            openwrt/logs/package/wood/open-app-filter/compile.txt
+            FORMAL-DEFCONFIG.txt
+            FORMAL-PACKAGEINFO.txt
+            FORMAL-OPENONU-OAF-STRICT-KBUILD.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 核心 UBI 审计与同批离线包验收
         env:
@@ -1115,7 +1187,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp docs/openonu-r2-build-contract.md docs/openonu-r4-build-contract.md docs/openonu-build-request.json docs/openonu-r4-source.sha256 FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md docs/openonu-r4-build-contract.md docs/openonu-build-request.json docs/openonu-r4-source.sha256 FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt FORMAL-OPENONU-OAF-STRICT-KBUILD.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo

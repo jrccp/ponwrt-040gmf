@@ -361,7 +361,7 @@ python3 ../scripts/check-new-rom.py "$root" | tee -a ../FORMAL-OPENONU-WEB.txt
 sudo apt-get install -y --no-install-recommends liblua5.4-0
 (cd ../scripts && python3 run-auth.py "$root/usr/lib/lua/luci/controller/appfilter.lua") | tee -a ../FORMAL-OPENONU-WEB.txt
 (cd ../scripts && python3 run-feature.py "$root/usr/lib/lua/luci/model/cbi/appfilter/feature.lua") | tee -a ../FORMAL-OPENONU-WEB.txt
-for spec in 'luci-app-mwan3 26.356.73733~b014e84-r2' 'luci-i18n-mwan3-zh-cn 26.356.73733~b014e84' 'luci-app-oaf 6.1.4-r2' 'appfilter 2026.04.20~569f93bf-r2' 'kmod-oaf 6.18.66.2026.04.20~569f93bf-r2'; do
+for spec in 'luci-app-mwan3 26.356.73733~b014e84-r2' 'luci-i18n-mwan3-zh-cn 26.356.73733~b014e84' 'luci-app-oaf 6.1.4-r2' 'appfilter 2026.04.20~569f93bf-r3' 'kmod-oaf 6.18.66.2026.04.20~569f93bf-r3'; do
   pkg="${spec%% *}"; ver="${spec#* }"
   awk -v p="$pkg" -v v="$ver" '$1==p&&$2==v{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
 done
