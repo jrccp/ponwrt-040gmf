@@ -9,7 +9,7 @@
 # 缓存按 tar 原样保存文件时间，make 会从中断处接着编，不会从头再来
 # 配合 CONFIG_AUTOREMOVE（包编完就删编译目录）把目录压到缓存放得下（仓库缓存总共 10 GB，超了先删最旧的）
 # 缓存里不放 dl（源码包，下一段重新取回）和 Go 编译缓存；下载缓存只取不存，免得把编译进度挤掉
-name: ponwrt-r77-reset-r3 · 040MF 6.18.67 · jrccp
+name: ponwrt-r77-reset-r3-vantage-incremental · 040MF 6.18.67 · jrccp
 
 on:
   push:
@@ -55,12 +55,46 @@ jobs:
       tree_key: ${{ steps.selection.outputs.tree_key }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify independent reset R3 request and reject old-tree reuse
+      - name: Verify same-run complete cached build and Vantage-only incremental recovery
         id: selection
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
-          jq -e '.revision==4 and .baseline_commit=="3394739f1082fdedcb574efba891e3c6344dba36" and .reference_commit=="7d9c205bd750310d53312633707922548546d50b" and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
-          echo 'resume=false' >> "$GITHUB_OUTPUT"
+          source_run=51865932783
+          source_commit=fc15d231861e0e10964e2590eb158ccb69d6271b
+          source_job=160351597798
+          failed_job=160441271706
+          cache_key=ponwrt-r77-reset-r3-tree-51865932783-1-s1
+          jq -e '.revision==5 and .incremental_vantage==true and .baseline_commit=="fc15d231861e0e10964e2590eb158ccb69d6271b" and .resume_source_run_id==51865932783 and .resume_tree_key=="ponwrt-r77-reset-r3-tree-51865932783-1-s1"' docs/ponwrt-build-request.json
+          git fetch --depth 1 origin "$source_commit"
+          test "$(git rev-parse HEAD^)" = "$source_commit" || {
+            # checkout may be shallow; compare via GitHub commit API instead.
+            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" | jq -e --arg c "$source_commit" '(.parents|length)==1 and .parents[0].sha==$c'
+          }
+          git diff --name-only "$source_commit" HEAD | LC_ALL=C sort > /tmp/changed.txt
+          printf '%s\n' .github/workflows/build-040gmf.yml docs/ponwrt-build-request.json scripts/audit-ponwrt-luci-i18n.py scripts/audit-ponwrt-management.py scripts/test-ponwrt-luci-i18n.py scripts/test-ponwrt-runtime-smoke.py scripts/prepare-ponwrt-vantage-leak.py scripts/ponwrt-vantage-apk-delta.py scripts/ponwrt-vantage-incremental-repack.sh scripts/test-ponwrt-vantage-wireless-harness.py scripts/test-ponwrt-vantage-rpcd.sh | LC_ALL=C sort > /tmp/allowed.txt
+          test -s /tmp/changed.txt
+          test -z "$(comm -23 /tmp/changed.txt /tmp/allowed.txt)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_run" > /tmp/source-run.json
+          jq -e --arg commit "$source_commit" '.id==51865932783 and .run_attempt==1 and .head_branch=="040gmf-r77-r2-20261226" and .head_sha==$commit and .path==".github/workflows/build-040gmf.yml" and .status=="completed" and .conclusion=="failure"' /tmp/source-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_run/attempts/1/jobs" > /tmp/source-jobs.json
+          jq -e '[.jobs[]|select(.id==160351552336 and .status=="completed" and .conclusion=="success")]|length==1' /tmp/source-jobs.json
+          jq -e --argjson id "$source_job" '[.jobs[]|select(.id==$id and .status=="completed" and .conclusion=="success" and any(.steps[]; (.name|contains("保存编译进度")) and .conclusion=="success"))]|length==1' /tmp/source-jobs.json
+          jq -e --argjson id "$failed_job" '[.jobs[]|select(.id==$id and .name=="第 3 段：编完、瘦身、自检、上传" and .conclusion=="failure" and any(.steps[]; .name=="编译（第 3 段：编完）" and .conclusion=="success"))]|length==1' /tmp/source-jobs.json
+          jq -e '[.jobs[]|select(.name=="第 2 段：接着编译" and .conclusion=="skipped")]|length==1' /tmp/source-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$source_job/logs" > /tmp/source-build.log
+          grep -F 'make 返回 0' /tmp/source-build.log
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$failed_job/logs" > /tmp/source-final.log
+          grep -F 'audit-ponwrt-management.py' /tmp/source-final.log
+          grep -F "AssertionError: ('adguardhome', [])" /tmp/source-final.log
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$GITHUB_REF" -f key="$cache_key" > /tmp/source-caches.json
+          jq -e --arg key "$cache_key" --arg ref "$GITHUB_REF" '([.actions_caches[]|select(.id==12769145218 and .key==$key and .ref==$ref and .size_in_bytes==7085119709)]|length)==1' /tmp/source-caches.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_run/artifacts" > /tmp/source-artifacts.json
+          jq -e '[.artifacts[]|select(.id==17891550752 and .name=="ponwrt-r77-reset-r3-audit-failure-1" and .digest=="sha256:8faa4708d56110cf127cd2f78364982c02d9845a0dd9da6995f947db21b54ad9" and .expired==false)]|length==1' /tmp/source-artifacts.json
+          echo 'resume=true' >> "$GITHUB_OUTPUT"
+          echo "tree_key=$cache_key" >> "$GITHUB_OUTPUT"
+          echo "Exact same-run complete build verified: $cache_key; only Vantage package rebuild allowed, no fresh compile on cache miss."
 
       - name: Test strict FIT index resolver
         run: python3 scripts/test-ponwrt-fit-index.py
@@ -720,7 +754,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user qemu-user-static u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -748,6 +782,18 @@ jobs:
           test -s openwrt/.config
           test -s geodata-sha256.txt
           echo 'Exact independent PonWrt compile tree restored.'
+          if [ "${{ needs.plan.outputs.resume }}" = true ]; then
+            mapfile -t img < <(find openwrt/bin/targets/airoha/an7583 -maxdepth 1 -type f -name '*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb')
+            test "${#img[@]}" = 1
+            mkdir -p "$RUNNER_TEMP/source-audit"
+            GH_TOKEN="${{ github.token }}" gh run download 51865932783 -n ponwrt-r77-reset-r3-audit-failure-1 -D "$RUNNER_TEMP/source-audit"
+            test -s "$RUNNER_TEMP/source-audit/CORE-FIT.txt"
+            test -s "$RUNNER_TEMP/source-audit/FORMAL-IMAGE-PACKAGES.txt"
+            openwrt/staging_dir/host/bin/mkimage -l "${img[0]}" > "$RUNNER_TEMP/resume-fit.txt"
+            cmp "$RUNNER_TEMP/resume-fit.txt" "$RUNNER_TEMP/source-audit/CORE-FIT.txt"
+            sha256sum "${img[0]}" > "$RUNNER_TEMP/resume-fit.sha256"
+            echo "Exact original failed final FIT metadata matches cached finished image."
+          fi
 
       - name: 看一下取出来的目录
         run: |
@@ -775,7 +821,12 @@ jobs:
           find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
           du -sh dl
 
+      - name: Incremental verified Vantage-only package rebuild and FIT repack
+        if: needs.plan.outputs.resume == 'true'
+        run: bash scripts/ponwrt-vantage-incremental-repack.sh
+
       - name: 编译（第 3 段：编完）
+        if: needs.plan.outputs.resume != 'true'
         run: |
           cd openwrt
           set +e
@@ -1023,6 +1074,18 @@ jobs:
           apk="$PWD/staging_dir/host/bin/apk"
           test -x "$apk"
           "$apk" --root "$root" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > ../FORMAL-IMAGE-PACKAGES.txt
+          if [ "${{ needs.plan.outputs.resume }}" = true ]; then
+            python3 - "$RUNNER_TEMP/source-audit/FORMAL-IMAGE-PACKAGES.txt" ../FORMAL-IMAGE-PACKAGES.txt <<'MANIFEST_DELTA'
+          import sys
+          def read(p):return {x.split()[0]:x.split()[1] for x in open(p) if len(x.split())>=2}
+          old,new=map(read,sys.argv[1:])
+          assert set(old)==set(new),(sorted(set(old)-set(new)),sorted(set(new)-set(old)))
+          expected={'luci-app-vantage','luci-i18n-vantage-zh-cn'}
+          assert {n for n in old if old[n]!=new[n]}==expected
+          for n in expected:assert old[n]=='1.4.1-r1' and new[n]=='1.4.1-r2',(n,old[n],new[n])
+          print('PASS original manifest unchanged except exact app/Chinese r2')
+          MANIFEST_DELTA
+          fi
           for pkg in adguardhome luci-app-adguardhome luci-i18n-adguardhome-zh-cn luci-app-jrccp-proxy-switch dae luci-app-daede kmod-nft-queue kmod-nfnetlink-queue kmod-sched-core kmod-sched-bpf kmod-veth kmod-xdp-sockets-diag v2ray-geoip v2ray-geosite usbip usbip-client usbip-server kmod-usbip kmod-usbip-server kmod-usbip-client luci-app-usbip-control flock ip-full mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn luci-app-jrccp-multidial kmod-macvlan ppp ppp-mod-pppoe luci-proto-ppp iptables-nft ip6tables-nft luci-theme-argon luci-i18n-argon-config-zh-cn luci-theme-bootstrap luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; done
           for pkg in honk luci-app-honk luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn lucky luci-app-lucky luci-i18n-lucky-zh-cn daed luci-app-daed luci-app-dae luci-app-syncdial luci-app-xwan iptables-zz-legacy ip6tables-zz-legacy luci-app-argon-config luci-app-vantage-updater; do if awk -v pkg="$pkg" '$1==pkg{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt; then exit 1; fi; done
           # Validate final extracted rootfs menu-to-view-to-ACL chains, real version and driver marker.
@@ -1035,6 +1098,7 @@ jobs:
           grep -F 'getSummary' "$root/www/luci-static/resources/view/status/include/27_airoha_npu.js"
           grep -F 'getSummary' "$root/www/luci-static/resources/view/vantage/overview.js"
           python3 ../scripts/audit-ponwrt-management.py "$root" ../FORMAL-IMAGE-PACKAGES.txt >> ../FORMAL-R77-WEB.txt
+          python3 ../scripts/audit-ponwrt-luci-i18n.py "$root" ../FORMAL-IMAGE-PACKAGES.txt "$apk" bin | tee -a ../FORMAL-R77-WEB.txt
           python3 ../scripts/test-ponwrt-runtime-smoke.py "$root" | tee -a ../FORMAL-R77-WEB.txt
           module="$(find "$root/lib/modules" -type f -name 'airoha-xpon.ko' -print)"
           test "$(printf '%s\n' "$module" | grep -c .)" = 1
@@ -1062,16 +1126,31 @@ jobs:
           # Vantage is embedded; verify all four actual installed packages and signed same-build payloads.
           # Verify exact selected versions and actual packaged paths from APK metadata.
           for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
-            mapfile -t found < <(find bin -type f -name "$pkg-1.4.1-r1*.apk" | sort)
+            expected=1.4.1-r1
+            case "$pkg" in luci-app-vantage|luci-i18n-vantage-zh-cn) expected=1.4.1-r2;; esac
+            mapfile -t found < <(find bin -type f -name "$pkg-$expected.apk" | sort)
             test "${#found[@]}" = 1
+            "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${found[0]}"
             "$apk" --keys-dir "$root/etc/apk/keys" --no-network adbdump "${found[0]}" > "$RUNNER_TEMP/$pkg.adbdump"
-            grep -F '1.4.1-r1' "$RUNNER_TEMP/$pkg.adbdump"
-            awk -v p="$pkg" '$1==p && $2=="1.4.1-r1"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+            grep -F "$expected" "$RUNNER_TEMP/$pkg.adbdump"
+            awk -v p="$pkg" -v v="$expected" '$1==p && $2==v{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
             sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
           done
           grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           grep -F 'footer.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           grep -F 'vantage.css' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
+          mapfile -t vantage_apk < <(find bin -type f -name 'luci-app-vantage-1.4.1-r2.apk')
+          test "${#vantage_apk[@]}" = 1
+          mkdir -p "$RUNNER_TEMP/vantage-signed"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${vantage_apk[0]}"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/vantage-signed" "${vantage_apk[0]}"
+          cmp "$root/usr/share/rpcd/ucode/luci.vantage" "$RUNNER_TEMP/vantage-signed/usr/share/rpcd/ucode/luci.vantage"
+          printf '%s  %s\n' 21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e "$root/usr/share/rpcd/ucode/luci.vantage" | sha256sum -c
+          git init -q "$RUNNER_TEMP/vantage-upstream-tests"
+          git -C "$RUNNER_TEMP/vantage-upstream-tests" fetch -q --depth 1 https://github.com/anothaDev/luci-theme-vantage.git 5cd698786d6ea05954f37c52282dac779933b460
+          git -C "$RUNNER_TEMP/vantage-upstream-tests" checkout -q --detach FETCH_HEAD
+          python3 ../scripts/test-ponwrt-vantage-wireless-harness.py "$root/usr/share/rpcd/ucode/luci.vantage" "$RUNNER_TEMP/vantage-upstream-tests" "$ucode_host" | tee -a ../FORMAL-PONWRT-VANTAGE-INCREMENTAL.txt
+          bash ../scripts/test-ponwrt-vantage-rpcd.sh "$root" | tee -a ../FORMAL-PONWRT-VANTAGE-INCREMENTAL.txt
           # Every produced APK has a build-key signature; target modules must match image kernel ABI.
           find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 -r -n1 "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify > ../FORMAL-APK-VERIFY.txt
           test -s ../FORMAL-APK-VERIFY.txt
@@ -1112,7 +1191,7 @@ jobs:
           KMOD_ABI_GATE
           grep -Fx 'CONFIG_USE_APK=y' .config
           grep -Fx 'CONFIG_SIGNED_PACKAGES=y' .config
-          make package/index
+          if [ "${{ needs.plan.outputs.resume }}" != true ]; then make package/index; fi
           kernel_dir="${cfg[0]%/.config}"
           test -s "$kernel_dir/.jrccp-ponwrt-base-btf.sha256"
           fit_kernel_index="$(python3 ../scripts/ponwrt-fit-index.py ../CORE-FIT.txt kernel)"
@@ -1131,7 +1210,7 @@ jobs:
           python3 ../scripts/audit-ponwrt-pon-targets.py "$root" "$RUNNER_TEMP/ponwrt-final-board.dtb" | tee -a ../FORMAL-PONWRT-UPSTREAM-SUPPLEMENT.txt
           awk '$1=="kernel"{count++;if($2 ~ /^6[.]18[.]67([~+-]|$)/) good++}END{exit !(count==1&&good==1)}' ../FORMAL-IMAGE-PACKAGES.txt
           test -n "$(find bin -type f -name packages.adb -print -quit)"
-          printf 'Formal FIT bytes: %s\nReset-ready diagnostics/PON/NPU, DAE core+Daede Chinese UI, per-device USB/IP, opt-in multi-dial/MWAN3, common apps and common Wi-Fi included; Honk and its UI/dependencies are same-build signed optional APKs; Argon, Bootstrap and Vantage 1.4.1 (theme, dashboard, both zh-cn packages) embedded; OAF/extra multicast same-build optional only.\n' "$size" > ../image-content.txt
+          printf 'Formal FIT bytes: %s\nReset-ready diagnostics/PON/NPU, DAE core+Daede Chinese UI, per-device USB/IP, opt-in multi-dial/MWAN3, common apps and common Wi-Fi included; Honk and its UI/dependencies are same-build signed optional APKs; Argon, Bootstrap and Vantage 1.4.1 (theme r1, dashboard and its zh-cn r2) embedded; OAF/extra multicast built-in; Lucky and rare USB Wi-Fi/travelmate remain optional.\n' "$size" > ../image-content.txt
 
       - name: Preserve final audit records on failure (no flashable image)
         if: failure()
@@ -1156,11 +1235,15 @@ jobs:
             FORMAL-PONWRT-UPSTREAM-SUPPLEMENT.txt
             FORMAL-PONWRT-KERNEL.config
             FORMAL-PONWRT-RESET-SPLIT.txt
+            FORMAL-PONWRT-VANTAGE-INCREMENTAL.txt
           if-no-files-found: ignore
           retention-days: 7
 
       - name: 汇总产物
         run: |
+          if [ "${{ needs.plan.outputs.resume }}" = true ]; then
+            sha256sum -c "$RUNNER_TEMP/repacked-fit.sha256"
+          fi
           OUT=openwrt/bin/targets/airoha/an7583
           mkdir -p release/firmware release/apk release/build-info
           # 只要刷机用的 sysupgrade.itb。不放：initramfs 恢复镜像（刷机用不到，私有仓库 artifact 空间小）；
@@ -1170,7 +1253,7 @@ jobs:
           cp "$OUT"/*.manifest "$OUT"/profiles.json release/build-info/ 2>/dev/null || true
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
-          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-R77-WEB.txt FORMAL-PONWRT-BTF.txt FORMAL-PONWRT-GEODATA.txt FORMAL-PONWRT-RUNTIME-ASSETS.txt FORMAL-PONWRT-UPSTREAM-SUPPLEMENT.txt FORMAL-PONWRT-KERNEL.config FORMAL-PONWRT-RESET-SPLIT.txt release/build-info/
+          cp openwrt/feeds.conf geodata-sha256.txt image-content.txt CORE-FIT.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-R77-WEB.txt FORMAL-PONWRT-BTF.txt FORMAL-PONWRT-GEODATA.txt FORMAL-PONWRT-RUNTIME-ASSETS.txt FORMAL-PONWRT-UPSTREAM-SUPPLEMENT.txt FORMAL-PONWRT-KERNEL.config FORMAL-PONWRT-RESET-SPLIT.txt FORMAL-PONWRT-VANTAGE-INCREMENTAL.txt release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo

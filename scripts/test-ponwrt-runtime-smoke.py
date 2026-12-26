@@ -17,6 +17,8 @@ with tempfile.TemporaryDirectory() as t:
     good=t/'direct.dae'; bad=t/'invalid.dae'
     good.write_text('global {\n    log_level: info\n}\nrouting {\n    fallback: direct\n}\n')
     bad.write_text('global { this is deliberately not a valid config\n')
+    # DAE deliberately rejects world-readable config files; don't make a valid fixture fail permissions.
+    good.chmod(0o600); bad.chmod(0o600)
     for path,ok in ((good,True),(bad,False)):
         result=subprocess.run(qemu('usr/bin/dae','validate','-c',path),env=dict(os.environ,DAE_LOCATION_ASSET=str(root/'usr/share/v2ray')),text=True,capture_output=True,timeout=30)
         assert (result.returncode==0)==ok,(path,result.returncode,result.stdout,result.stderr)
@@ -52,11 +54,42 @@ with tempfile.TemporaryDirectory() as t:
                     return r.status,r.geturl(),r.read(150000)
             except (OSError,urllib.error.URLError) as e:last=e;time.sleep(0.5)
         raise RuntimeError(f'loopback web never responds: {last}')
+    # Model the actual procd non-root launch with the two official ambient
+    # capabilities. Never run the AGH process as root, including in the smoke.
+    # GitHub's runner grants sudo only for preparing the UID/GID/cap set.
+    def agh_args(work,listen,caps):
+        uid,gid=os.getuid(),os.getgid()
+        assert uid!=0 and gid!=0,'refusing root AGH smoke fixture'
+        suffix=',+net_bind_service,+net_raw' if caps else ''
+        caphex='0000000000002400' if caps else '0000000000000000'
+        guard=r''' 
+test "$(id -u)" -ne 0 && test "$(id -g)" -ne 0 || exit 77
+for f in CapInh CapPrm CapEff CapBnd CapAmb; do
+  test "$(awk -v k="$f:" '$1==k {print $2}' /proc/self/status)" = "$1" || exit 77
+done
+test "$(awk '$1=="NoNewPrivs:" {print $2}' /proc/self/status)" = 1 || exit 77
+echo VERIFIED_NONROOT_CAPS:$1
+shift
+exec "$@"
+'''
+        return ['sudo','-n','setpriv','--reuid='+str(uid),'--regid='+str(gid),'--clear-groups',
+                '--inh-caps=-all'+suffix,'--ambient-caps=-all'+suffix,'--bounding-set=-all'+suffix,
+                '--no-new-privs','--','sh','-ec',guard,'agh-cap-fixture',caphex,
+                *qemu('usr/bin/AdGuardHome','--config',work/'absent.yaml','--work-dir',work,
+                      '--web-addr',f'127.0.0.1:{listen}','--no-check-update')]
+    negative=t/'agh-nocap';negative.mkdir();listen=port()
+    with server('agh-nocap',agh_args(negative,listen,False)) as p:
+        rc=p.wait(timeout=15)
+        msg=(t/'agh-nocap.log').read_text(errors='replace')
+        assert rc!=0 and 'VERIFIED_NONROOT_CAPS:0000000000000000' in msg and 'must run it as administrator' in msg,(rc,msg)
+        print('PASS no-capability non-root launch rejected by official AGH')
     a=t/'agh';a.mkdir();listen=port()
-    with server('agh',qemu('usr/bin/AdGuardHome','--config',a/'absent.yaml','--work-dir',a,'--web-addr',f'127.0.0.1:{listen}','--no-check-update')) as p:
+    with server('agh',agh_args(a,listen,True)) as p:
         status,url,body=wait_http(p,listen)
+        msg=(t/'agh.log').read_text(errors='replace')
+        assert 'VERIFIED_NONROOT_CAPS:0000000000002400' in msg,msg
         assert status==200 and ('install' in url or b'AdGuard' in body),(status,url,body[:100])
-        print('PASS actual AGH official first-run loopback wizard; no production config or DNS port')
+        print('PASS actual AGH official first-run loopback wizard with exact non-root ambient caps and no-new-privs; no production config or DNS port')
     listen=port()
     with server('ttyd',qemu('usr/bin/ttyd','-p',listen,'-i','lo','-O','/bin/true')) as p:
         status,url,body=wait_http(p,listen)

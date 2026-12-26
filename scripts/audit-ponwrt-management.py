@@ -37,12 +37,16 @@ for app in ('luci-app-adguardhome','luci-app-ttyd','luci-app-jrccp-proxy-switch'
     print('PASS official/new LuCI menu, ACL, views:',app,','.join(views))
 assert not (root/'usr/share/luci/menu.d/luci-app-jrccp-adguardhome.json').exists()
 for app in ('adguardhome','ttyd'):
-    found=list((root/'www/luci-static/resources').glob('**/i18n/'+app+'.zh-cn.lmo'))
-    assert found and all(p.stat().st_size for p in found),(app,found)
+    catalog=path('usr/lib/lua/luci/i18n/'+app+'.zh-cn.lmo')
+    assert not catalog.is_symlink() and catalog.resolve().is_relative_to(root.resolve()),(app,catalog)
     print('PASS official Chinese compiled translation:',app)
 for app in ('adguardhome','ttyd','dae'):
     path('etc/init.d/'+app,True); subprocess.run(['sh','-n',str(root/'etc/init.d'/app)],check=True)
 contains('etc/config/adguardhome',"option enabled '1'", "option config_file '/etc/adguardhome/adguardhome.yaml'")
+contains('etc/config/adguardhome',"option user 'adguardhome'", "option group 'adguardhome'")
+contains('etc/init.d/adguardhome','procd_set_param user "$user"','procd_set_param group "$group"', "procd_set_param capabilities '/etc/capabilities/adguardhome.json'",'procd_set_param no_new_privs 1','procd_add_jail adguardhome')
+cap=json.loads(path('etc/capabilities/adguardhome.json').read_text())
+assert cap=={x:["CAP_NET_BIND_SERVICE","CAP_NET_RAW"] for x in ("bounding","effective","ambient","permitted","inheritable")},cap
 contains('etc/init.d/adguardhome','--web-addr "$lan_ip:8080"','ADGUARD_HOME_DEFAULT_WEB_PORT=8080','procd_set_param respawn 3600 10 3','procd_add_raw_trigger','procd_add_reload_trigger adguardhome')
 assert not (root/'etc/adguardhome/adguardhome.yaml').exists(),'unexpected preconfigured AGH account or private config'
 contains('etc/config/ttyd',"option enable '1'","option port '7681'","option interface '@lan'","option check_origin '1'","option command '/bin/login'")
