@@ -729,8 +729,9 @@ jobs:
           set -Eeuo pipefail
           if [ "$REAUDIT" = true ]; then
             compiled=e8ed77cf66c851c915b1a103a6f5359c5d95e35d
-            test "$(git rev-parse HEAD^)" = "$compiled"
-            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py | LC_ALL=C sort)"
+            test "$(git rev-parse HEAD^)" = '8de4f26c9e6644a499ed7f1f345d15be2300d8f2'
+            test "$(git rev-parse HEAD^^)" = "$compiled"
+            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py scripts/test-openonu-runtime-smoke.py | LC_ALL=C sort)"
             printf '%s\n' "compiled_commit=$compiled" "audit_commit=$(git rev-parse HEAD)" "cache_key=openonu-btf-npu-tree-51866370922-1-s1" "source_run=51866370922" "mode=exact-audit-only-no-recompile" > FORMAL-REAUDIT.txt
           else
             printf '%s\n' "compiled_commit=$(git rev-parse HEAD)" "audit_commit=$(git rev-parse HEAD)" "source_run=$GITHUB_RUN_ID" "mode=fresh-build" > FORMAL-REAUDIT.txt

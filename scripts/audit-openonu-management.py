@@ -46,6 +46,16 @@ for app in ('adguardhome','ttyd','dae'):
     path('etc/init.d/'+app,True); subprocess.run(['sh','-n',str(root/'etc/init.d'/app)],check=True)
 contains('etc/config/adguardhome',"option enabled '1'", "option config_file '/etc/adguardhome/adguardhome.yaml'")
 contains('etc/init.d/adguardhome','--web-addr "$lan_ip:8080"','ADGUARD_HOME_DEFAULT_WEB_PORT=8080','procd_set_param respawn 3600 10 3','procd_add_raw_trigger','procd_add_reload_trigger adguardhome')
+# Official AGH v1.0.3 first-run permission test uses PR_CAP_AMBIENT_IS_SET
+# for CAP_NET_BIND_SERVICE (or root). Verify the preserved native service uses
+# non-root UCI user/group and the exact, limited ambient capability profile.
+contains('etc/config/adguardhome',"option user 'adguardhome'","option group 'adguardhome'")
+contains('etc/init.d/adguardhome','procd_set_param user "$user"','procd_set_param group "$group"',
+         "procd_set_param capabilities '/etc/capabilities/adguardhome.json'",'procd_set_param no_new_privs 1')
+caps=json.loads(path('etc/capabilities/adguardhome.json').read_text())
+assert set(caps)=={'bounding','effective','ambient','permitted','inheritable'},caps
+assert all(set(caps[k])=={'CAP_NET_BIND_SERVICE','CAP_NET_RAW'} for k in caps),caps
+print('PASS actual AGH non-root procd UID/group, two native ambient capabilities and no_new_privs')
 assert not (root/'etc/adguardhome/adguardhome.yaml').exists(),'unexpected preconfigured AGH account or private config'
 contains('etc/config/ttyd',"option enable '1'","option port '7681'","option interface '@lan'","option check_origin '1'","option command '/bin/login'")
 contains('etc/init.d/ttyd','network_get_device device','explicit local interface required','ttyd_interface_trigger')

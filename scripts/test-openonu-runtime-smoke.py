@@ -56,10 +56,40 @@ with tempfile.TemporaryDirectory() as t:
             except (OSError,urllib.error.URLError) as e:last=e;time.sleep(0.5)
         raise RuntimeError(f'loopback web never responds: {last}')
     a=t/'agh';a.mkdir();listen=port()
-    with server('agh',qemu('usr/bin/AdGuardHome','--config',a/'absent.yaml','--work-dir',a,'--web-addr',f'127.0.0.1:{listen}','--no-check-update')) as p:
+    # The official v1.0.3 Linux permission check explicitly queries
+    # PR_CAP_AMBIENT_IS_SET(CAP_NET_BIND_SERVICE), OR administrator rights.
+    # Firmware preserves a non-root user, two native ambient capabilities
+    # CAP_NET_BIND_SERVICE and CAP_NET_RAW, and no_new_privs=1.
+    assert os.geteuid()!=0,'run the test harness as the normal unprivileged runner'
+    status_text=pathlib.Path('/proc/self/status').read_text()
+    assert re.search(r'(?m)^CapAmb:\s*0+$',status_text),status_text
+    args=['--config',a/'absent.yaml','--work-dir',a,'--web-addr',f'127.0.0.1:{listen}','--no-check-update']
+    rc,output=run('usr/bin/AdGuardHome',*args)
+    assert rc!=0 and 'first launch' in output and 'administrator' in output,(rc,output[:2000])
+    assert not (a/'absent.yaml').exists()
+    print('PASS actual AGH non-root without ambient capability rejected first launch as expected')
+    # Emulate the actual non-root service privilege set on the disposable CI
+    # runner only; do not run AGH itself as root or add any device settings.
+    uid,gid=os.getuid(),os.getgid()
+    caps=['sudo','-n','--','/usr/bin/setpriv','--reuid',str(uid),'--regid',str(gid),
+          '--clear-groups','--inh-caps=-all,+net_bind_service,+net_raw',
+          '--ambient-caps=-all,+net_bind_service,+net_raw',
+          '--bounding-set=-all,+net_bind_service,+net_raw','--no-new-privs']
+    # Inspect the actual launch wrapper itself, not an assumed setpriv exit.
+    check="""set -eu
+test "$(id -u)" = "$1"
+test "$(id -g)" = "$2"
+for k in CapInh CapPrm CapEff CapBnd CapAmb; do
+    grep -Eq "^$k:[[:space:]]*0*2400$" /proc/$$/status
+done
+grep -Eq '^NoNewPrivs:[[:space:]]*1$' /proc/$$/status
+shift 2
+exec /usr/bin/timeout -k 2 40 "$@"
+"""
+    with server('agh',caps+['sh','-c',check,'agh-fixture',str(uid),str(gid)]+qemu('usr/bin/AdGuardHome',*args)) as p:
         status,url,body=wait_http(p,listen)
         assert status==200 and ('install' in url or b'AdGuard' in body),(status,url,body[:100])
-        print('PASS actual AGH official first-run loopback wizard; no production config or DNS port')
+        print('PASS actual non-root AGH first-run loopback wizard with exactly the two native ambient capabilities and no_new_privs; no production config or DNS listener')
     listen=port()
     with server('ttyd',qemu('usr/bin/ttyd','-p',listen,'-i','lo','-O','/bin/true')) as p:
         status,url,body=wait_http(p,listen)
