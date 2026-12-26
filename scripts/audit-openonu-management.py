@@ -37,9 +37,11 @@ for app in ('luci-app-adguardhome','luci-app-ttyd','luci-app-jrccp-proxy-switch'
     print('PASS official/new LuCI menu, ACL, views:',app,','.join(views))
 assert not (root/'usr/share/luci/menu.d/luci-app-jrccp-adguardhome.json').exists()
 for app in ('adguardhome','ttyd'):
-    found=list((root/'www/luci-static/resources').glob('**/i18n/'+app+'.zh-cn.lmo'))
-    assert found and all(p.stat().st_size for p in found),(app,found)
-    print('PASS official Chinese compiled translation:',app)
+    # Pinned OpenWrt LuCI luci.mk: LUA_LIBRARYDIR=/usr/lib/lua,
+    # LUCI_LIBRARYDIR=$(LUA_LIBRARYDIR)/luci, zh_Hans maps to zh-cn.
+    found=path('usr/lib/lua/luci/i18n/'+app+'.zh-cn.lmo')
+    assert found.resolve().is_relative_to(root.resolve()),found
+    print('PASS official Chinese compiled translation:',app,found.stat().st_size)
 for app in ('adguardhome','ttyd','dae'):
     path('etc/init.d/'+app,True); subprocess.run(['sh','-n',str(root/'etc/init.d'/app)],check=True)
 contains('etc/config/adguardhome',"option enabled '1'", "option config_file '/etc/adguardhome/adguardhome.yaml'")
