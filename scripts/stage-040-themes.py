@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Stage exact public LuCI themes and preserve administrator theme choices."""
 from pathlib import Path
-import subprocess,sys
+import hashlib,subprocess,sys
+if len(sys.argv)==2:
+    app_release='1'  # preserve historical workflow/default for other branches
+elif len(sys.argv)==3 and sys.argv[2]=='--vantage-app-release=2':
+    app_release='2'
+else:
+    raise SystemExit('usage: stage-040-themes.py ROOT [--vantage-app-release=2]')
 root=Path(sys.argv[1])
 argon=root/'package/wood/luci-theme-argon'
 vantage=root/'feeds/vantage/luci-theme-vantage'
@@ -14,8 +20,12 @@ def edit(p,old,new):
     p.write_text(s.replace(old,new,1))
 
 assert 'PKG_VERSION:=3.2.3\nPKG_RELEASE:=20261222' in (argon/'Makefile').read_text()
-for p in (vantage,app):
-    assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1' in (p/'Makefile').read_text()
+assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1\n' in (vantage/'Makefile').read_text()
+assert ('PKG_VERSION:=1.4.1\nPKG_RELEASE:='+app_release+'\n') in (app/'Makefile').read_text()
+if app_release=='2':
+    assert hashlib.sha256((app/'root/usr/share/rpcd/ucode/luci.vantage').read_bytes()).hexdigest()=='21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e'
+    assert 'PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)' in (app/'Makefile').read_text()
+    print('PASS Vantage theme r1 and app/Chinese r2 exact RPC disconnect patch')
 # Avoid any duplicate dynamic theme recipe.
 for link in (root/'package/feeds').glob('*/luci-theme-argon'):
     assert link.is_symlink(),link

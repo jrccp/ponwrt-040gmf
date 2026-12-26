@@ -287,7 +287,7 @@ jobs:
           git -C openwrt/package/wood/luci-theme-argon fetch --depth 1 origin ffddd4c3c27c55031881c7e7906f649206c4ee04
           git -C openwrt/package/wood/luci-theme-argon checkout --detach FETCH_HEAD
           test "$(git -C openwrt/package/wood/luci-theme-argon rev-parse HEAD)" = ffddd4c3c27c55031881c7e7906f649206c4ee04
-          python3 scripts/stage-040-themes.py openwrt
+          python3 scripts/stage-040-themes.py openwrt --vantage-app-release=2
           # DDNS-Go is absent from official OpenWrt feeds; fetch only matched public ImmortalWrt recipes.
           for spec in 'packages 1b1c520da8b5249c6c902e42bf6685c21c5e4d55 net/ddns-go ddns-go' 'luci 5ee584a3bab1e8766c1adc9e0aae260ee766584d applications/luci-app-ddns-go luci-app-ddns-go'; do
             read -r repo sha path name <<< "$spec"

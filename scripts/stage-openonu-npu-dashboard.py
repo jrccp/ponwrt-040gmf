@@ -33,7 +33,9 @@ exact(BACKEND,'f85db39cebc69eeed1290c2e93ec05476582987d1a25dbb2b7892ddb649f8534'
 exact(ACL,'c0c7ea5d6a7d53322156960f4f0106b586da3777523061ef40f2fefd55f4819c')
 exact(VIEW,'8134d84a3518c0f994592d0c5a2d2036ebaa044a3f1425867f4f8370f0c98c81')
 exact(STATUS,'122819c7075fe3b7de7d056ace7e7e61f13cfe622fec8b89a272a25a6746fb62')
-assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1' in (VANTAGE/'Makefile').read_text()
+assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=2\n' in (VANTAGE/'Makefile').read_text()
+exact(VANTAGE/'root/usr/share/rpcd/ucode/luci.vantage','21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e')
+assert 'PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)' in (VANTAGE/'Makefile').read_text()
 assert "fs.list('/www' + L.resource('view/status/include'))" in STATUS.read_text()
 assert not INCLUDE.exists() and not SUMMARY_ACL.exists()
 
