@@ -4,9 +4,9 @@ from pathlib import Path
 import json,re,subprocess,sys,hashlib
 root=Path(sys.argv[1]);manifest=Path(sys.argv[2])
 packages=dict(line.split(maxsplit=1) for line in manifest.read_text().splitlines() if line.strip())
-assert packages['luci-app-airoha-npu']=='1.0.1-r3'
-assert packages['luci-app-vantage']=='1.4.1-r3'
-assert packages['luci-i18n-vantage-zh-cn']=='1.4.1-r3'
+assert packages['luci-app-airoha-npu']=='1.0.1-r4'
+assert packages['luci-app-vantage']=='1.4.1-r4'
+assert packages['luci-i18n-vantage-zh-cn']=='1.4.1-r4'
 assert packages['luci-theme-vantage']=='1.4.1-r1'
 base=root/'usr/share/rpcd/acl.d'
 acl=json.loads((base/'luci-app-airoha-npu.json').read_text())
@@ -31,7 +31,7 @@ for name in ('view/status/include/27_airoha_npu.js','view/vantage/overview.js','
             assert k not in s,k
         assert 'airoha-npu-governor-value' in s and 'airoha-npu-maxfreq-value' in s
     else:
-        assert all(k in s for k in ('getSummary','上次有效值','读取失败，等待重试')),name
+        assert all(k in s for k in ('getSummary','上次有效值','读取失败，等待重试','NPU 频率','BND 近12次采样','当前BND表项包计数合计','当前BND表项字节计数合计')),name
 v=(root/'usr/share/rpcd/ucode/luci.vantage').read_bytes()
 assert hashlib.sha256(v).hexdigest()=='21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e'
 print('PASS actual FIT NPU app/Vantage versions, #343 backend, read-only ACL/RPC/UI, stale-safe standard and Vantage frontend; no hardware write interface')

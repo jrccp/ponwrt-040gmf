@@ -4,7 +4,7 @@ from pathlib import Path
 import json,sys,subprocess
 r=Path(sys.argv[1])
 versions=dict(line.split()[:2] for line in Path(sys.argv[2]).read_text().splitlines() if len(line.split())>=2)
-for pkg,ver in {'airoha-ponctl':'0.2.0-r2','luci-app-pon':'0.1.0-r7','luci-app-usbip-control':'0.3.0-r1','luci-app-jrccp-multidial':'0.1.0-r3','luci-app-mwan3':'26.349.10252~5ee584a-r2','luci-i18n-mwan3-zh-cn':'26.349.10252~5ee584a','luci-theme-argon':'3.2.3-r20261222','luci-app-airoha-npu':'1.0.1-r3','adguardhome':'1.0.3-r2','dae':'2026.12.15-r1','luci-app-daede':'1.18.0-r1'}.items():
+for pkg,ver in {'airoha-ponctl':'0.2.0-r2','luci-app-pon':'0.1.0-r7','luci-app-usbip-control':'0.3.0-r1','luci-app-jrccp-multidial':'0.1.0-r3','luci-app-mwan3':'26.349.10252~5ee584a-r2','luci-i18n-mwan3-zh-cn':'26.349.10252~5ee584a','luci-theme-argon':'3.2.3-r20261222','luci-app-airoha-npu':'1.0.1-r4','adguardhome':'1.0.3-r2','dae':'2026.12.15-r1','luci-app-daede':'1.18.0-r1'}.items():
     assert versions.get(pkg)==ver,(pkg,versions.get(pkg),ver)
 for pkg,suffix in [('kmod-airoha-xpon','-r77'),('kmod-airoha-pon-frontend','-r15'),('kmod-airoha-en7572','-r15')]:
     assert versions.get(pkg,'').endswith(suffix),(pkg,versions.get(pkg))
@@ -43,7 +43,7 @@ subprocess.run(['sh','-n',str(fallback)],check=True)
 # Ensure the packaged NPU diagnostics cannot restore third-party hardware writes.
 import hashlib
 npu=r/'usr/libexec/rpcd/luci.airoha_npu'
-assert hashlib.sha256(npu.read_bytes()).hexdigest()=='825023c28551f8bb72bdb8cdcfa1868fae5a7ee90a3f7bc6b93bab321f73fd3c', 'unexpected NPU backend payload'
+assert hashlib.sha256(npu.read_bytes()).hexdigest()=='36310a1aaa4bb4b7db32c4b002810b224dd37b62a1a13845759042264de57b64', 'unexpected NPU backend payload'
 acl=json.loads((r/'usr/share/rpcd/acl.d/luci-app-airoha-npu.json').read_text())['luci-app-airoha-npu']
 assert 'write' not in acl
 assert set(acl['read']['ubus']['luci.airoha_npu'])=={'getStatus','getPpeEntries','getTokenInfo','getFrameEngine'}

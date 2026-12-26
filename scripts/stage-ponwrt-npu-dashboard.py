@@ -57,7 +57,8 @@ SUMMARY_SH=r'''
 get_summary() {
     local drivers="/sys/bus/platform/drivers"
     local ppe="/sys/kernel/debug/ppe"
-    local loaded=null attached=null version=null cores=null bound=null
+    local clock="/sys/kernel/debug/clk/npu/clk_rate"
+    local loaded=null attached=null version=null cores=null bound=null hz=null packets=null bytes=null
     local dev first="" found=0 v
     if [ -d "$drivers" ] && [ -r "$drivers" ]; then
         loaded=false
@@ -89,6 +90,14 @@ get_summary() {
             fi;;
         esac
     fi
+    if [ "$found" -eq 1 ] && [ -r "$clock" ]; then
+        v="$(cat "$clock" 2>/dev/null)" || v=""
+        case "$v" in ''|*[!0-9]*) ;; *)
+            if [ "${#v}" -le 10 ] && [ "$v" -ge 1000000 ] && [ "$v" -le 2000000000 ]; then
+                hz="$(printf '%s\n' "$v" | awk '{printf "%.0f", $1}')"
+            fi;;
+        esac
+    fi
     if [ -r "$ppe/config" ]; then
         v="$(awk '/^npu_attached:[[:space:]]*[01][[:space:]]*$/ {
             n++; x=$2
@@ -96,19 +105,32 @@ get_summary() {
         case "$v" in 1) attached=true;; 0) attached=false;; esac
     fi
     if [ -r "$ppe/bind" ]; then
-        # Match the same index+state schema as upstream getPpeEntries(),
-        # but count only BND in the kernel's bound table and discard all
-        # fields. Unexpected nonempty format returns unknown, not fake 0.
+        # Aggregate only the current BND membership; discard all flow identifiers.
         v="$(awk '
-            /^[0-9a-fA-F]+[[:space:]]+BND([[:space:]]|$)/ {n++; next}
+            BEGIN {max=9007199254740991}
+            /^[0-9a-fA-F]+[[:space:]]+BND([[:space:]]|$)/ {
+                n++; p=0; b=0; np=0; nb=0
+                for(i=3;i<=NF;i++){
+                    if($i ~ /^packets=[0-9]+$/){np++; p=substr($i,9)}
+                    if($i ~ /^bytes=[0-9]+$/){nb++; b=substr($i,7)}
+                }
+                if(np!=1 || nb!=1 || length(p)>16 || length(b)>16 ||
+                   p+0>max || b+0>max || ps>max-(p+0) || bs>max-(b+0)) badstats=1;
+                else {ps+=p+0;bs+=b+0}
+                next
+            }
             /^[[:space:]]*$/ {next}
             {bad=1}
-            END {if(bad) exit 1; printf "%d", n+0}
+            END {if(bad) exit 1;printf "%d ",n+0;
+                 if(badstats)printf "null null";else printf "%.0f %.0f",ps+0,bs+0}
         ' "$ppe/bind" 2>/dev/null)" || v=""
-        case "$v" in ''|*[!0-9]*) ;; *) bound="$v";; esac
+        if printf '%s\n' "$v" | grep -Eq '^[0-9]+ (null|[0-9]+) (null|[0-9]+)$'; then
+            set -- $v; bound="$1"
+            if [ "$attached" = true ]; then packets="$2";bytes="$3";fi
+        fi
     fi
-    printf '{"npu_loaded":%s,"ppe_npu_attached":%s,"npu_version":%s,"npu_cores":%s,"offload_bound":%s}\n' \
-        "$loaded" "$attached" "$version" "$cores" "$bound"
+    printf '{"npu_loaded":%s,"ppe_npu_attached":%s,"npu_version":%s,"npu_cores":%s,"offload_bound":%s,"npu_clock_hz":%s,"bound_packets":%s,"bound_bytes":%s}\n' \
+        "$loaded" "$attached" "$version" "$cores" "$bound" "$hz" "$packets" "$bytes"
 }
 
 '''
@@ -161,12 +183,14 @@ for unsafe in ('setGovernor','setMaxFreq','setOverclock','renderGovSelect','rend
     assert unsafe not in v,unsafe
 NPU_VIEW.write_text(v)
 mf=NPU_MAKE.read_text()
-mf=replace(mf,'PKG_VERSION:=1.0.1\nPKG_RELEASE:=2','PKG_VERSION:=1.0.1\nPKG_RELEASE:=3')
+mf=replace(mf,'PKG_VERSION:=1.0.1\nPKG_RELEASE:=2','PKG_VERSION:=1.0.1\nPKG_RELEASE:=4')
 mf=replace(mf,'flow offload table, plus CPU frequency, governor and direct PLL overclock.','flow offload table, plus read-only CPU frequency and governor diagnostics.')
 mf=replace(mf,'The Frame Engine section and the overclock control read and write registers','The optional Frame Engine section reads registers')
 mf=replace(mf,'through the busybox devmem applet (CONFIG_BUSYBOX_CONFIG_DEVMEM), which is','through the busybox devmem applet; no hardware or sysfs writes are exposed.')
 mf=replace(mf,'not enabled in a default build; without it the rest of the page still works.','Without devmem the rest of the page still works.')
 NPU_MAKE.write_text(mf)
+vm=VANTAGE/'Makefile'
+vm.write_text(replace(vm.read_text(),'PKG_VERSION:=1.4.1\nPKG_RELEASE:=3','PKG_VERSION:=1.4.1\nPKG_RELEASE:=4'))
 # Separate read-only group, no existing engine-control or tuning ACL broadened.
 SUMMARY_ACL.write_text(json.dumps({
   'luci-app-airoha-npu-summary':{
@@ -182,7 +206,18 @@ COMMON_JS=r'''
 var callJrccpNpuSummary = rpc.declare({
     object: 'luci.airoha_npu', method: 'getSummary', reject: true, nobatch: true
 });
-function jrccpNpuRows(s) {
+function jrccpNpuValidCount(v) { return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0; }
+function jrccpNpuHistory(history,s) {
+    history.push(jrccpNpuValidCount(s && s.offload_bound) ? s.offload_bound : null);
+    if(history.length>12)history.shift();
+}
+function jrccpNpuTrend(history) {
+    var samples=(history||[]).filter(jrccpNpuValidCount);
+    if(!samples.length)return '未知';
+    var hi=Math.max.apply(null,samples), lo=Math.min.apply(null,samples), bars='▁▂▃▄▅▆▇█';
+    return history.map(function(v){return jrccpNpuValidCount(v)?bars[hi===0?0:Math.min(7,Math.floor(7*v/hi))]:'·';}).join('')+' ('+lo+'–'+hi+' 条)';
+}
+function jrccpNpuRows(s,history) {
     s = s && typeof s === 'object' && !Array.isArray(s) ? s : {};
     var unknown = '未知';
     function state(v, yes, no) { return v === true ? yes : v === false ? no : unknown; }
@@ -191,12 +226,18 @@ function jrccpNpuRows(s) {
         ? String(s.offload_bound) : unknown;
     var version = typeof s.npu_version === 'string' && /^[0-9]+\.[0-9]+$/.test(s.npu_version) && s.npu_version.length <= 31
         ? s.npu_version : unknown;
+    var hz=positive(s.npu_clock_hz)&&s.npu_clock_hz>=1000000&&s.npu_clock_hz<=2000000000 ? (s.npu_clock_hz/1000000).toFixed(1)+' MHz' : unknown;
+    function total(v) { return s.ppe_npu_attached===true&&jrccpNpuValidCount(v)?String(v):unknown; }
     return [
         ['NPU 驱动', state(s.npu_loaded, '已绑定', '未绑定')],
         ['PPE/NPU 接入', state(s.ppe_npu_attached, '已接入', '未接入')],
         ['BND 流表条目', count],
         ['NPU 固件版本', version],
-        ['NPU 核数', positive(s.npu_cores) ? String(s.npu_cores) : unknown]
+        ['NPU 核数', positive(s.npu_cores) ? String(s.npu_cores) : unknown],
+        ['NPU 频率', hz],
+        ['BND 近12次采样', jrccpNpuTrend(history)],
+        ['当前BND表项包计数合计', total(s.bound_packets)],
+        ['当前BND表项字节计数合计', total(s.bound_bytes)]
     ];
 }
 /* JRCCP_NPU_SUMMARY_END */
@@ -206,7 +247,7 @@ STANDARD_JS=r'''
 'require baseclass';
 'require rpc';
 ''' + COMMON_JS + r'''
-var jrccpNpuLast = null, jrccpNpuAsked = 0, jrccpNpuPending = null, jrccpNpuReceived = 0, jrccpNpuError = false;
+var jrccpNpuHistoryStd=[], jrccpNpuLast = null, jrccpNpuAsked = 0, jrccpNpuPending = null, jrccpNpuReceived = 0, jrccpNpuError = false;
 return baseclass.extend({
     title: 'NPU / PPE 硬件卸载',
     load: function() {
@@ -218,6 +259,7 @@ return baseclass.extend({
             if (!jrccpNpuRows(result).some(function(row) { return row[1] !== '未知'; }))
                 throw new Error('empty or invalid NPU summary');
             jrccpNpuLast = result;
+            jrccpNpuHistory(jrccpNpuHistoryStd,result);
             jrccpNpuReceived = Date.now();
             jrccpNpuError = false;
             return result;
@@ -230,7 +272,7 @@ return baseclass.extend({
     },
     render: function(data) {
         return E('div', {}, [
-            E('table', {'class':'table'}, jrccpNpuRows(data).map(function(row) {
+            E('table', {'class':'table'}, jrccpNpuRows(data,jrccpNpuHistoryStd).map(function(row) {
                 return E('tr', {'class':'tr'}, [
                     E('td', {'class':'td left','width':'33%'}, [row[0]]),
                     E('td', {'class':'td left'}, [row[1]])
@@ -239,7 +281,7 @@ return baseclass.extend({
             jrccpNpuLast && (jrccpNpuError || Date.now() < jrccpNpuReceived || Date.now() - jrccpNpuReceived > 120000)
                 ? E('p', {}, '上次有效值（未能及时刷新）')
                 : !jrccpNpuLast && jrccpNpuError ? E('p', {}, '读取失败，等待重试') : '',
-            E('p', {}, '每 60 秒读取；绑定条目不是 NPU 利用率，也不代表特定连接的实际卸载。')
+            E('p', {}, '每 60 秒读取；当前表项计数合计受流表新增/删除影响，并非全机累计或实时速率。NPU 忙闲利用率无驱动接口；硬件/CPU 转发占比尚未验证。')
         ]);
     }
 });
@@ -249,12 +291,12 @@ INCLUDE.write_text(STANDARD_JS.lstrip())
 
 VANTAGE_REFRESH=r'''
 /* JRCCP_NPU_REFRESH_BEGIN */
-var jrccpNpuState={last:null,received:0,asked:0,pending:null,error:false};
+var jrccpNpuState={last:null,received:0,asked:0,pending:null,error:false,history:[]};
 function paintJrccpNpu(node){
     if(!node)return;
     var st=jrccpNpuState, age=Date.now()-st.received;
     var stale=!!st.last&&(st.error||age<0||age>120000);
-    var rows=jrccpNpuRows(st.last).map(function(row){return kv(row[0],E('span',{'class':'vt-tn'},[row[1]]));});
+    var rows=jrccpNpuRows(st.last,st.history).map(function(row){return kv(row[0],E('span',{'class':'vt-tn'},[row[1]]));});
     if(stale)rows.push(kv('NPU 数据',E('span',{'class':'vt-hint'},['上次有效值（未能及时刷新）'])));
     if(!st.last&&st.error)rows.push(kv('NPU 数据',E('span',{'class':'vt-hint'},['读取失败，等待重试'])));
     node.setAttribute('data-npu-state',stale?'stale':st.last?'current':st.error?'error':'pending');
@@ -271,7 +313,7 @@ function refreshJrccpNpu(node,visibleResume){
     st.asked=now;
     st.pending=callJrccpNpuSummary().then(function(data){
         if(!jrccpNpuRows(data).some(function(row){return row[1]!=='未知';}))throw new Error('empty or invalid NPU summary');
-        st.last=data;st.received=Date.now();st.error=false;
+        st.last=data;jrccpNpuHistory(st.history,data);st.received=Date.now();st.error=false;
     }).catch(function(err){
         st.error=true;
         console.warn('NPU summary RPC:',err&&err.message?err.message:'unavailable');
@@ -282,9 +324,9 @@ function refreshJrccpNpu(node,visibleResume){
 '''
 s=VIEW.read_text()
 s=replace(s,"var callBoard = rpc.declare({ object: 'system', method: 'board' });",COMMON_JS+VANTAGE_REFRESH+"\nvar callBoard = rpc.declare({ object: 'system', method: 'board' });")
-s=replace(s,"\t\tvar el = this.el;\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });","\t\tvar el = this.el;\n\t\tel.npuSummary = E('dl', {'class':'vt-stats'}, jrccpNpuRows(jrccpNpuState.last).map(function(row) { return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]])); }));\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });")
+s=replace(s,"\t\tvar el = this.el;\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });","\t\tvar el = this.el;\n\t\tel.npuSummary = E('dl', {'class':'vt-stats'}, jrccpNpuRows(jrccpNpuState.last,jrccpNpuState.history).map(function(row) { return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]])); }));\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });")
 needle="\t\t\tE('div', { 'class': 'vt-sys-store' }, [ E('span', { 'class': 'vt-label' }, [ _('Storage') ]), el.storage ]),"
-s=replace(s,needle,"\t\t\tE('div', {'class':'vt-sys-store','title':'每60秒读取。BND条目不是NPU利用率。'}, [E('span', {'class':'vt-label'}, ['NPU / PPE']), el.npuSummary]),\n"+needle)
+s=replace(s,needle,"\t\t\tE('div', {'class':'vt-sys-store','title':'每60秒读取。BND与当前表项计数合计受流增删影响；非NPU忙闲率或实时速率。'}, [E('span', {'class':'vt-label'}, ['NPU / PPE']), el.npuSummary,E('span',{'class':'vt-hint'},['NPU 忙闲率无接口；硬件/CPU 转发占比尚未验证。计数只覆盖当前 BND 表项。'])]),\n"+needle)
 needle="\t\tpoll.add(L.bind(this.refresh, this), POLL_S);"
 s=replace(s,needle,needle+"\n\t\t/* Separate slow RPC: neither full poll nor fast CPU sampling reads NPU. */\n\t\trefreshJrccpNpu(self.el && self.el.npuSummary);\n\t\tpoll.add(function() { return refreshJrccpNpu(self.el && self.el.npuSummary); }, 60);")
 needle="\t\t\tif (!document.hidden) self.inputAt = Date.now();"

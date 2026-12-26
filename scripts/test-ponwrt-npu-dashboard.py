@@ -20,12 +20,12 @@ def check(cond,label):
     print('PASS',label)
 
 with tempfile.TemporaryDirectory(prefix='npu-summary-fixture-') as d:
-    temp=Path(d); drivers=temp/'drivers'; ppe=temp/'ppe'
+    temp=Path(d); drivers=temp/'drivers'; ppe=temp/'ppe'; clock=temp/'clk_rate'
     ppe.mkdir(); drivers.mkdir()
     # Use actual staged original RPC; substitute only test data roots and
     # unrelated OpenWrt function library import. No actual sysfs/debugfs/devmem.
     source=backend.read_text()
-    for old,new in [('. /lib/functions.sh',': # test fixture'),('local drivers="/sys/bus/platform/drivers"',f'local drivers="{drivers}"'),('local ppe="/sys/kernel/debug/ppe"',f'local ppe="{ppe}"')]:
+    for old,new in [('. /lib/functions.sh',': # test fixture'),('local drivers="/sys/bus/platform/drivers"',f'local drivers="{drivers}"'),('local ppe="/sys/kernel/debug/ppe"',f'local ppe="{ppe}"'),('local clock="/sys/kernel/debug/clk/npu/clk_rate"',f'local clock="{clock}"')]:
         assert source.count(old)==1,old
         source=source.replace(old,new,1)
     mock=temp/'rpc'; mock.write_text(source)
@@ -44,16 +44,28 @@ with tempfile.TemporaryDirectory(prefix='npu-summary-fixture-') as d:
     check(not any(x in native_view for x in ('setGovernor','setMaxFreq','setOverclock','renderOcControls','renderGovSelect','renderMaxFreqSelect')) and 'airoha-npu-governor-value' in native_view and 'airoha-npu-maxfreq-value' in native_view,'hardware controls removed, governor/frequency displayed read-only')
 
     check(acl=={'luci-app-airoha-npu-summary':{'description':'Read only compact NPU/PPE dashboard summary','read':{'ubus':{'luci.airoha_npu':['getSummary']}}}},'separate narrow read-only ACL')
-    check(rpc()==dict(npu_loaded=False,ppe_npu_attached=None,npu_version=None,npu_cores=None,offload_bound=None),'known unbound driver vs unreadable PPE, firmware unknown')
+    check(rpc()==dict(npu_loaded=False,ppe_npu_attached=None,npu_version=None,npu_cores=None,offload_bound=None,npu_clock_hz=None,bound_packets=None,bound_bytes=None),'known unbound driver vs unreadable PPE, firmware unknown')
     device=drivers/'airoha-npu'/'1e900000.npu'; device.mkdir(parents=True)
     (device/'fw_version').write_text('0.5\n')
     (device/'num_cores').write_text('8\n')
+    clock.write_text('720000000\n')
     (ppe/'config').write_text('npu_attached: 1\ngdm2_fwd_cfg: 02000003\n')
-    (ppe/'bind').write_text('0000a BND IPv4 HNAPT orig=private tuple\n0000b BND IPv6 5T orig=another tuple\n')
+    (ppe/'bind').write_text('0000a BND IPv4 HNAPT orig=private tuple packets=10 bytes=1000\n0000b BND IPv6 5T orig=another tuple packets=20 bytes=2000\n')
     state=rpc()
-    check(state==dict(npu_loaded=True,ppe_npu_attached=True,npu_version='0.5',npu_cores=8,offload_bound=2),'attached driver/PPE, cached driver version and exact BND count; no addresses returned')
+    check(state==dict(npu_loaded=True,ppe_npu_attached=True,npu_version='0.5',npu_cores=8,offload_bound=2,npu_clock_hz=720000000,bound_packets=30,bound_bytes=3000),'attached driver/PPE, cached driver version and exact BND count; no addresses returned')
+    (ppe/'bind').write_text('0000a BND IPv4 HNAPT orig=private tuple\n')
+    s=rpc(); check(s['offload_bound']==1 and s['bound_packets'] is None and s['bound_bytes'] is None,'missing stats not interpreted as zero')
+    (ppe/'bind').write_text('0000a BND IPv4 HNAPT packets=9007199254740992 bytes=1000\n')
+    s=rpc(); check(s['offload_bound']==1 and s['bound_packets'] is None,'overflow fails closed')
+    (ppe/'bind').write_text('0000a BND IPv4 HNAPT packets=2 bytes=200 packets=3\n')
+    s=rpc(); check(s['offload_bound']==1 and s['bound_packets'] is None,'ambiguous duplicate stats fail closed')
     (ppe/'bind').write_text('')
-    check(rpc()['offload_bound']==0,'readable empty BND table correctly zero')
+    s=rpc();check(s['offload_bound']==0 and s['bound_packets']==0 and s['bound_bytes']==0,'attached readable empty BND table correctly zero')
+    clock.write_text('720000000\nINVALID')
+    check(rpc()['npu_clock_hz'] is None,'malformed clock not inserted')
+    clock.write_text('720000000\n')
+    (ppe/'config').write_text('npu_attached: 0\n')
+    s=rpc(); check(s['offload_bound']==0 and s['bound_packets'] is None and s['bound_bytes'] is None,'detached stats unavailable rather than false zero')
     (ppe/'config').write_text('npu_attached: 0\n')
     (ppe/'bind').write_text('unsupported format\n')
     s=rpc()
@@ -83,7 +95,7 @@ const std=fs.readFileSync(stdPath,'utf8'), vt=fs.readFileSync(vtPath,'utf8');
 const mk=(tag,attr,children)=>({tag,attr,children});
 const dom={content(n,children){n.children=children}};
 const kv=(label,value)=>({label,value});
-let calls=0, fail=false, now=100, response={npu_loaded:true,ppe_npu_attached:false,offload_bound:0,npu_version:'0.5',npu_cores:8};
+let calls=0, fail=false, now=100, response={npu_loaded:true,ppe_npu_attached:false,offload_bound:0,npu_version:'0.5',npu_cores:8,npu_clock_hz:720000000,bound_packets:null,bound_bytes:null};
 const rpc={declare(o){
   assert.equal(o.object,'luci.airoha_npu'); assert.equal(o.method,'getSummary');
   assert.equal(o.reject,true); assert.equal(o.nobatch,true);
@@ -99,7 +111,7 @@ const v=new Function('rpc','E','doc','document','dom','kv','Date',vcommon+vrefre
 function flat(o){return JSON.stringify(o);}
 (async()=>{
   assert.equal((await view.load()).offload_bound,0); assert.equal(calls,1);
-  assert(flat(view.render(response)).includes('"0"'));
+  assert(flat(view.render(response)).includes('"0"')); assert(flat(view.render(response)).includes('720.0 MHz'));
   now+=5000; await view.load(); assert.equal(calls,1); console.log('PASS standard poll cache avoids repeated RPC within 60s');
   now+=55000; fail=true; assert.equal((await view.load()).offload_bound,0); assert.equal(calls,2);
   assert(flat(view.render(response)).includes('上次有效值'));
@@ -107,7 +119,10 @@ function flat(o){return JSON.stringify(o);}
   let rows=v.rows({npu_loaded:true,ppe_npu_attached:false,offload_bound:0,npu_version:'0.5',npu_cores:8});
   assert.equal(rows[0][1],'已绑定'); assert.equal(rows[1][1],'未接入'); assert.equal(rows[2][1],'0'); assert.equal(rows[4][1],'8');
   rows=v.rows({npu_loaded:'true',ppe_npu_attached:0,offload_bound:null,npu_version:'<script>',npu_cores:-1});
-  assert(rows.every(r=>r[1]==='未知')); console.log('PASS strict typed fields and unknown values in Vantage shared renderer');
+  assert(rows.every(r=>r[1]==='未知'));
+  rows=v.rows({npu_loaded:true,ppe_npu_attached:true,offload_bound:5,npu_clock_hz:720000000,bound_packets:123,bound_bytes:4567},[0,2,5]);
+  assert.equal(rows[5][1],'720.0 MHz'); assert(rows[6][1].includes('0–5 条')); assert.equal(rows[7][1],'123'); assert.equal(rows[8][1],'4567');
+  rows=v.rows({ppe_npu_attached:false,bound_packets:123,bound_bytes:4567},[]);assert.equal(rows[7][1],'未知'); console.log('PASS strict typed fields and unknown values in Vantage shared renderer');
   let node={setAttribute(k,v){this[k]=v}}; fail=false; let before=calls;
   await Promise.all([v.refresh(node),v.refresh(node)]); assert.equal(calls,before+1);
   assert(flat(node.children).includes('0.5')); document.hidden=true; await v.refresh(node); assert.equal(calls,before+1);

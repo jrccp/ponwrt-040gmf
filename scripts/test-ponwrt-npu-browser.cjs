@@ -18,7 +18,7 @@ const kvSrc=between(kit,'function kv(','function alsoLine(');
 const common=between(v,'/* JRCCP_NPU_SUMMARY_BEGIN */','/* JRCCP_NPU_REFRESH_END */');
 const hooks='refreshJrccpNpu(self.el && self.el.npuSummary);\n\t\tpoll.add(function() { return refreshJrccpNpu(self.el && self.el.npuSummary); }, 60);';
 assert(v.includes(hooks)&&v.includes('if (!document.hidden) refreshJrccpNpu(self.el && self.el.npuSummary, true);'));
-const data={npu_loaded:true,ppe_npu_attached:false,npu_version:'0.5',npu_cores:8,offload_bound:0};
+const data={npu_loaded:true,ppe_npu_attached:false,npu_version:'0.5',npu_cores:8,offload_bound:0,npu_clock_hz:720000000,bound_packets:null,bound_bytes:null};
 let requests=0,fail=false;
 const server=http.createServer((req,res)=>{
  if(req.method==='POST'&&req.url==='/admin/ubus'){
@@ -55,7 +55,7 @@ const server=http.createServer((req,res)=>{
   },{domSrc,pollSrc,kvSrc,common,rpcSource,standard,hooks});
   await page.waitForFunction(()=>document.getElementById('npu').innerText.includes('0.5'));
   assert.equal(requests,1);assert((await page.locator('#npu').innerText()).includes('8'));
-  assert((await page.locator('#npu').innerText()).includes('未接入'));
+  assert((await page.locator('#npu').innerText()).includes('未接入')); assert((await page.locator('#npu').innerText()).includes('720.0 MHz'));
   await page.evaluate(()=>{let f=window.fixture;f.Poll.tick=60;f.Poll.step()});
   assert.equal(requests,1); // first poll collision suppressed
   // Actual DOM node replacement, not just object mock; keep last result.
@@ -71,7 +71,13 @@ const server=http.createServer((req,res)=>{
   assert((await page.locator('#standard').innerText()).includes('0.5'));assert.equal(requests,4);
   fail=true;await page.evaluate(async()=>{let f=window.fixture;f.clock.time+=60000;f.DOM.content(document.getElementById('standard'),f.std.render(await f.std.load()))});
   assert((await page.locator('#standard').innerText()).includes('上次有效值'));assert((await page.locator('#standard').innerText()).includes('8'));
-  assert.equal(requests,5);assert.deepEqual(errors,[]);
+  assert.equal(requests,5);
+  fail=false;Object.assign(data,{ppe_npu_attached:true,offload_bound:5,bound_packets:12345,bound_bytes:678901});
+  await page.evaluate(async()=>{let f=window.fixture;f.clock.time+=60000;await f.plugin.refresh(f.node,true);f.DOM.content(document.getElementById('standard'),f.std.render(await f.std.load()));});
+  for(const sel of ['#npu','#standard']){
+    const s=await page.locator(sel).innerText();assert(s.includes('720.0 MHz')&&s.includes('12345')&&s.includes('678901')&&s.includes('0–5 条'),s);
+  }
+  assert.equal(requests,7);assert.deepEqual(errors,[]);
   console.log('PASS actual staged standard LuCI first load and failed RPC preserves last valid and labels stale; zero page errors');
  }finally{await browser.close();server.close()}
 })().catch(e=>{console.error(e);server.close();process.exit(1)});

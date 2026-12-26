@@ -36,7 +36,7 @@ cleanup() {
     set +e
     if ((rc!=0)); then
         echo "AGH native test failed rc=$rc; private fixture diagnostics" >&2
-        tail -100 "$tmp/procd.log" "$tmp/ubusd.log" "$tmp/syslog.log" >&2 || true
+        tail -n 100 "$tmp/procd.log" "$tmp/ubusd.log" "$tmp/syslog.log" >&2 || true
         chroot "$r" /bin/ubus call service list '{"name":"adguardhome","verbose":true}' >&2 || true
     fi
     [[ -x "$r/etc/init.d/adguardhome" ]] && chroot "$r" /etc/init.d/adguardhome stop >/dev/null 2>&1
