@@ -8,10 +8,27 @@ dt=importlib.util.module_from_spec(spec);spec.loader.exec_module(dt)
 def u(*x):return struct.pack(">"+str(len(x))+"I",*x)
 def check_targets(board_script,dtb):
     s=board_script.read_text()
-    matches=re.findall(r'(?m)^([^\n\t#]*nokia,xg-040g-mf-ubi[^\n]*)\)\n((?:\t[^\n]*\n)+?)\t;;',s)
-    assert len(matches)==1,'expected exact unique MF UBI case'
+    # Native 03_pon_data declares storage in a first case and identity
+    # codec/fields in a second case for the same board. Never conflate them.
+    target_cases=re.findall(r'(?ms)^json_add_object pon_data\n\nboard="\$\(board_name\)"\ncase "\$board" in\n(.*?)^esac\n',s)
+    assert len(target_cases)==1,'expected unique native pon_data case scope'
+    board_case=r'(?m)^([^\n\t#]*nokia,xg-040g-mf-ubi[^\n]*)\)\n((?:\t[^\n]*\n)+?)\t;;'
+    matches=re.findall(board_case,target_cases[0])
+    assert len(matches)==1,'expected exact unique MF UBI storage case'
+    assert 'nokia,xg-040g-mf-ubi' in matches[0][0].split('|')
     block=matches[0][1]
     assert re.findall(r'(?m)^\tpon_data_target (\S+) (\S+) (\d+)\s*$',block)==[('bosa','ubi','262144'),('ri','ubi','262144')],block
+    identity_cases=re.findall(r'(?ms)^json_close_object\n\ncase "\$board" in\n(.*?)^esac\n',s)
+    assert len(identity_cases)==1,'expected unique native identity case scope'
+    identity=re.findall(board_case,identity_cases[0])
+    assert len(identity)==1 and 'nokia,xg-040g-mf-ubi' in identity[0][0].split('|')
+    ident=identity[0][1]
+    for value in ('identity_available=1','json_add_object identity','json_add_object targets','json_add_object ri',
+                  'json_add_string codec nokia-ri-v1','identity_field pon_sn pon-sn 26 12 pon-ascii12 88',
+                  'identity_field board_mac mac 62 6 mac-binary6'):
+        assert ident.count('\t'+value+'\n')==1,(value,ident)
+    assert '\tjson_add_object bosa\n' not in ident and '\tpon_data_target ' not in ident,ident
+    print('PASS distinct native BOSA/RI target and RI identity scopes; declared logical capacities 262144 each; runtime guard separately checks UBI LEB capacity')
     nodes=dt.fdt_nodes(dtb.read_bytes())
     assert dt.st(nodes['/']['compatible'])[0]=='nokia,xg-040g-mf-ubi'
     def one(predicate,what):

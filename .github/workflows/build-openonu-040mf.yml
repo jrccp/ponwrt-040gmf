@@ -729,9 +729,10 @@ jobs:
           set -Eeuo pipefail
           if [ "$REAUDIT" = true ]; then
             compiled=e8ed77cf66c851c915b1a103a6f5359c5d95e35d
-            test "$(git rev-parse HEAD^)" = '8de4f26c9e6644a499ed7f1f345d15be2300d8f2'
-            test "$(git rev-parse HEAD^^)" = "$compiled"
-            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py scripts/test-openonu-runtime-smoke.py | LC_ALL=C sort)"
+            test "$(git rev-parse HEAD^)" = '2f20da8aa59a3fe8f81059ecbf77eaad62951026'
+            test "$(git rev-parse HEAD^^)" = '8de4f26c9e6644a499ed7f1f345d15be2300d8f2'
+            test "$(git rev-parse HEAD^^^)" = "$compiled"
+            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py scripts/test-openonu-runtime-smoke.py scripts/audit-openonu-pon-targets.py | LC_ALL=C sort)"
             printf '%s\n' "compiled_commit=$compiled" "audit_commit=$(git rev-parse HEAD)" "cache_key=openonu-btf-npu-tree-51866370922-1-s1" "source_run=51866370922" "mode=exact-audit-only-no-recompile" > FORMAL-REAUDIT.txt
           else
             printf '%s\n' "compiled_commit=$(git rev-parse HEAD)" "audit_commit=$(git rev-parse HEAD)" "source_run=$GITHUB_RUN_ID" "mode=fresh-build" > FORMAL-REAUDIT.txt
@@ -1393,8 +1394,8 @@ jobs:
           dumpimage -T flat_dt -p "$fit_kernel_index" -o "$RUNNER_TEMP/openonu-final-kernel.gz" "${images[0]}"
           python3 ../scripts/openonu-btf-gate.py release --vmlinux "$kernel_dir/vmlinux" --witness "$kernel_dir/.jrccp-openonu-base-btf.sha256" --fit-kernel-gzip "$RUNNER_TEMP/openonu-final-kernel.gz" --rootfs "$root" --build-dir build_dir --apk "$apk" --apk-dir bin 2>&1 | tee ../FORMAL-OPENONU-BTF.txt
           # Native upstream supplement: compare actual hardware/kernel, policy, and rootfs values.
-          fit_dtb_index="$(awk '/^[[:space:]]*Image [0-9]+ \\(fdt[-@]/ {print $2}' ../CORE-FIT.txt)"
-          test "$(printf '%s\n' "$fit_dtb_index" | grep -cE '^[0-9]+$')" = 1
+          fit_dtb_index="$(awk '$1=="Image" && $3=="(fdt-1)" {print $2}' ../CORE-FIT.txt)"
+          test "$fit_dtb_index" = 1
           dumpimage -T flat_dt -p "$fit_dtb_index" -o "$RUNNER_TEMP/openonu-final-board.dtb" "${images[0]}"
           cp "${cfg[0]}" ../FORMAL-OPENONU-KERNEL.config
           python3 ../scripts/audit-openonu-040-native.py --rootfs "$root" --manifest ../FORMAL-IMAGE-PACKAGES.txt --kernel-config ../FORMAL-OPENONU-KERNEL.config --dtb "$RUNNER_TEMP/openonu-final-board.dtb" | tee ../FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt
