@@ -15,7 +15,7 @@ core=('kmod-crypto-hw-eip93 airoha-pond airoha-ponctl luci-app-pon kmod-airoha-x
       'ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn dae luci-app-daede luci-app-jrccp-proxy-switch '
       'usbip usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-usbip-control kmod-usb-net-rtl8152 kmod-usb-net-asix-ax88179 '
       'luci-app-jrccp-multidial mwan3 luci-app-mwan3 luci-app-iptv luci-theme-vantage luci-app-vantage '
-      'luci-app-oaf appfilter kmod-oaf omcproxy luci-app-omcproxy p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn '
+      'luci-app-oaf luci-i18n-oaf-zh-cn appfilter kmod-oaf omcproxy luci-app-omcproxy p910nd luci-app-p910nd luci-i18n-p910nd-zh-cn '
       'luci-app-ddns-go ddns-go kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-exfat kmod-fs-ext4 kmod-fs-ntfs3 e2fsprogs').split()
 assert set(core)<=pkgs.keys(),sorted(set(core)-pkgs.keys())
 assert cfg.get('libpcap')=='y' and 'libpcap1' in pkgs and pkgs['libpcap1'].startswith('1.11.1-'),'tcpdump libpcap ABI/runtime'
@@ -55,9 +55,9 @@ dhcp=(root/'etc/config/dhcp').read_text()
 assert re.search(r'config dhcp lan\s+option interface\s+lan\s+option start\s+100',dhcp)
 assert re.search(r'option dhcpv4\s+server',dhcp) and re.search(r'config dhcp wan\s+option interface\s+wan\s+option ignore\s+1',dhcp)
 assert not re.search(r'(?m)^\s*option port\s+0\s*$',dhcp),'default dnsmasq DNS disabled'
-for n in ('dnsmasq','network','firewall','rpcd','uhttpd','pon','airoha-pond','ttyd','adguardhome'):
+for n in ('dnsmasq','network','firewall','rpcd','uhttpd','pon','airoha-pond','ttyd','adguardhome','appfilter'):
     assert list((root/'etc/rc.d').glob('S*'+n)),('factory service disabled',n)
-for n in ('dae','honk','usbipd','mwan3','appfilter','omcproxy','p910nd','ddns-go'):
+for n in ('dae','honk','usbipd','mwan3','omcproxy','p910nd','ddns-go'):
     assert not list((root/'etc/rc.d').glob('S*'+n)),('unexpected factory autostart',n)
 assert (root/'etc/uci-defaults/00_uhttpd_ubus').is_file() and (root/'www/cgi-bin/luci').is_file()
 assert (root/'etc/dae/example.dae').stat().st_size>0

@@ -1,10 +1,7 @@
 {
-  "revision": 7,
-  "baseline_commit": "fc15d231861e0e10964e2590eb158ccb69d6271b",
-  "reference_commit": "7d9c205bd750310d53312633707922548546d50b",
-  "resume_source_run_id": 51865932783,
-  "resume_tree_key": "ponwrt-r77-reset-r3-tree-51865932783-1-s1",
-  "incremental_vantage": true,
-  "original_conclusion": "failure",
-  "validation_retry_of": 51895573401
+  "revision": 8,
+  "baseline_commit": "f9e38329d15b6a8dfac934b938e63ae8c85e6929",
+  "complete_integration": true,
+  "native_preflight_required": true,
+  "scope": "PonWrt 040MF R4 source integration; native AGH/OAF and Chromium preflight mandatory before full make; physical verification after complete candidate; no formal release automatically"
 }

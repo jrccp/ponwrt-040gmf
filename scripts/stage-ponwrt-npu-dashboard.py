@@ -20,6 +20,8 @@ ACL=NPU/'root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json'
 VIEW=VANTAGE/'htdocs/luci-static/resources/view/vantage/overview.js'
 INCLUDE=NPU/'htdocs/luci-static/resources/view/status/include/27_airoha_npu.js'
 SUMMARY_ACL=NPU/'root/usr/share/rpcd/acl.d/luci-app-airoha-npu-summary.json'
+NPU_VIEW=NPU/'htdocs/luci-static/resources/view/airoha_npu/status.js'
+NPU_MAKE=NPU/'Makefile'
 
 def exact(path, sha):
     assert hashlib.sha256(path.read_bytes()).hexdigest()==sha, ('upstream drift',str(path))
@@ -31,9 +33,12 @@ def replace(s, old, new):
 # Actual pinned source bytes, not guesses based on package names.
 exact(BACKEND,'f85db39cebc69eeed1290c2e93ec05476582987d1a25dbb2b7892ddb649f8534')
 exact(ACL,'c0c7ea5d6a7d53322156960f4f0106b586da3777523061ef40f2fefd55f4819c')
+exact(NPU_VIEW,'b3e7947ec5de528f7834de3f2c14857b861e39a5e702ff6af8113e6044bd1068')
+exact(NPU_MAKE,'a19df8b08ad1ed7c5648c8d051ae11c4233aec11b35ef12f543fd2599a00e9b9')
 exact(VIEW,'8134d84a3518c0f994592d0c5a2d2036ebaa044a3f1425867f4f8370f0c98c81')
 exact(STATUS,'122819c7075fe3b7de7d056ace7e7e61f13cfe622fec8b89a272a25a6746fb62')
-assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1' in (VANTAGE/'Makefile').read_text()
+assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=3' in (VANTAGE/'Makefile').read_text()
+exact(VANTAGE/'root/usr/share/rpcd/ucode/luci.vantage','21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e')
 assert "fs.list('/www' + L.resource('view/status/include'))" in STATUS.read_text()
 assert not INCLUDE.exists() and not SUMMARY_ACL.exists()
 
@@ -107,11 +112,61 @@ get_summary() {
 }
 
 '''
+# Read-only firmware: remove upstream writable RPCs and their implementation
+# before generating the package; not merely hide controls or rely on ACL.
+def cut(s,a,b):
+    assert s.count(a)==s.count(b)==1,(a,b)
+    x=s.index(a);y=s.index(b,x+len(a))
+    return s[:x]+s[y:]
 s=BACKEND.read_text()
+s=cut(s,'# Switch the CPU clock mux','get_status() {')
+s=cut(s,'set_governor() {','# Every frequency the policy')
+s=cut(s,'set_max_freq() {','get_frame_engine() {')
+s=cut(s,'# Identical on both SoCs:','# Identify the SoC.')
+# Removed hardware write functions leave only read register addresses.
+s='\n'.join(line for line in s.split('\n') if not any(x in line for x in
+    ('WT_PROTECT_MAGIC=','CR_CPUPLL_SDM_PCW_CHG=')))
+s=replace(s,',"oc_min_mhz":%d,"oc_max_mhz":%d','')
+s=replace(s,'"${pll_freq:-0}" "${soc:-unknown}" \\\n\t\t"$AIROHA_OC_MIN_MHZ" "$AIROHA_OC_MAX_MHZ"','"${pll_freq:-0}" "${soc:-unknown}"')
+s=replace(s,',"setGovernor":{"governor":"str"},"setMaxFreq":{"freq":"int"},"setOverclock":{"freq_mhz":"int"}','')
+s=cut(s,'\t\t\tsetGovernor)\n','\t\t\tgetFrameEngine)\n')
+for unsafe in ('setGovernor','setMaxFreq','setOverclock','set_governor()','set_max_freq()','set_overclock()',
+               'clk_src_switch()','configure_armpll()','pll_write_protect()','clk_src_gate_off()'):
+    assert unsafe not in s,unsafe
+import re
+assert not re.search(r'\bdevmem\s+\S+\s+(?:8|16|32|64)\s+\S+',s)
+assert not re.search(r'(^|\s)>\s*/sys/',s)
 s=replace(s,'get_status() {\n',SUMMARY_SH+'get_status() {\n')
 s=replace(s,'{"getStatus":{},','{"getSummary":{},"getStatus":{},')
 s=replace(s,'\t\t\tgetStatus)\n','\t\t\tgetSummary)\n\t\t\t\tget_summary\n\t\t\t\t;;\n\t\t\tgetStatus)\n')
 BACKEND.write_text(s); BACKEND.chmod(0o755)
+# Read-only dedicated SoC page also loses all mutation endpoints and controls.
+acl_data=json.loads(ACL.read_text()); a=acl_data['luci-app-airoha-npu']
+assert a['write']=={'ubus':{'luci.airoha_npu':['setGovernor','setMaxFreq','setOverclock']}}
+del a['write']; a['description']='Read-only Airoha SoC and NPU/PPE diagnostics'
+ACL.write_text(json.dumps(acl_data,indent=2)+'\n')
+v=NPU_VIEW.read_text()
+for line in v.splitlines(True):
+    if any(k in line for k in ('var callSetGovernor =','var callSetMaxFreq =','var callSetOverclock =')):
+        v=replace(v,line,'')
+v=cut(v,'function renderGovSelect(','function socLabel(')
+v=cut(v,'// The highest frequency this package','/* ── PPE Table ── */')
+v=replace(v,'renderGovSelect(st.cpu_avail_governors,st.cpu_governor)',"E('span',{'id':'airoha-npu-governor-value'},st.cpu_governor||_('N/A'))")
+v=replace(v,'renderMaxFreqSelect(st.cpu_avail_freqs,st.cpu_max_freq)',"E('span',{'id':'airoha-npu-maxfreq-value'},st.cpu_max_freq?fmtFreq(st.cpu_max_freq):_('N/A'))")
+oc=[line for line in v.splitlines(True) if "renderOcControls(st.soc" in line]
+assert len(oc)==1; v=replace(v,oc[0],'')
+v=replace(v,"var gs=document.getElementById('airoha-npu-governor-select'); if(gs&&!gs.matches(':focus')) gs.value=st.cpu_governor||'';","var gs=document.getElementById('airoha-npu-governor-value'); if(gs) gs.textContent=st.cpu_governor||_('N/A');")
+v=replace(v,"var fs=document.getElementById('airoha-npu-maxfreq-select'); if(fs&&!fs.matches(':focus')) fs.value=(st.cpu_max_freq||0).toString();","var fs=document.getElementById('airoha-npu-maxfreq-value'); if(fs) fs.textContent=st.cpu_max_freq?fmtFreq(st.cpu_max_freq):_('N/A');")
+for unsafe in ('setGovernor','setMaxFreq','setOverclock','renderGovSelect','renderMaxFreqSelect','renderOcControls','applyOverclock','confirmHighFreq'):
+    assert unsafe not in v,unsafe
+NPU_VIEW.write_text(v)
+mf=NPU_MAKE.read_text()
+mf=replace(mf,'PKG_VERSION:=1.0.1\nPKG_RELEASE:=2','PKG_VERSION:=1.0.1\nPKG_RELEASE:=3')
+mf=replace(mf,'flow offload table, plus CPU frequency, governor and direct PLL overclock.','flow offload table, plus read-only CPU frequency and governor diagnostics.')
+mf=replace(mf,'The Frame Engine section and the overclock control read and write registers','The optional Frame Engine section reads registers')
+mf=replace(mf,'through the busybox devmem applet (CONFIG_BUSYBOX_CONFIG_DEVMEM), which is','through the busybox devmem applet; no hardware or sysfs writes are exposed.')
+mf=replace(mf,'not enabled in a default build; without it the rest of the page still works.','Without devmem the rest of the page still works.')
+NPU_MAKE.write_text(mf)
 # Separate read-only group, no existing engine-control or tuning ACL broadened.
 SUMMARY_ACL.write_text(json.dumps({
   'luci-app-airoha-npu-summary':{
@@ -151,7 +206,7 @@ STANDARD_JS=r'''
 'require baseclass';
 'require rpc';
 ''' + COMMON_JS + r'''
-var jrccpNpuLast = null, jrccpNpuAsked = 0, jrccpNpuPending = null;
+var jrccpNpuLast = null, jrccpNpuAsked = 0, jrccpNpuPending = null, jrccpNpuReceived = 0, jrccpNpuError = false;
 return baseclass.extend({
     title: 'NPU / PPE 硬件卸载',
     load: function() {
@@ -160,11 +215,16 @@ return baseclass.extend({
         if (jrccpNpuAsked && age >= 0 && age < 60000) return Promise.resolve(jrccpNpuLast);
         jrccpNpuAsked = now;
         jrccpNpuPending = callJrccpNpuSummary().then(function(result) {
+            if (!jrccpNpuRows(result).some(function(row) { return row[1] !== '未知'; }))
+                throw new Error('empty or invalid NPU summary');
             jrccpNpuLast = result;
+            jrccpNpuReceived = Date.now();
+            jrccpNpuError = false;
             return result;
-        }).catch(function() {
-            jrccpNpuLast = null;
-            return null;
+        }).catch(function(err) {
+            jrccpNpuError = true;
+            console.warn('NPU summary RPC:', err && err.message ? err.message : 'unavailable');
+            return jrccpNpuLast;
         }).finally(function() { jrccpNpuPending = null; });
         return jrccpNpuPending;
     },
@@ -176,6 +236,9 @@ return baseclass.extend({
                     E('td', {'class':'td left'}, [row[1]])
                 ]);
             })),
+            jrccpNpuLast && (jrccpNpuError || Date.now() < jrccpNpuReceived || Date.now() - jrccpNpuReceived > 120000)
+                ? E('p', {}, '上次有效值（未能及时刷新）')
+                : !jrccpNpuLast && jrccpNpuError ? E('p', {}, '读取失败，等待重试') : '',
             E('p', {}, '每 60 秒读取；绑定条目不是 NPU 利用率，也不代表特定连接的实际卸载。')
         ]);
     }
@@ -186,31 +249,50 @@ INCLUDE.write_text(STANDARD_JS.lstrip())
 
 VANTAGE_REFRESH=r'''
 /* JRCCP_NPU_REFRESH_BEGIN */
-function refreshJrccpNpu(node) {
-    if (!node || document.hidden) return Promise.resolve();
-    if (node._jrccpNpuPending) return node._jrccpNpuPending;
-    function show(data) {
-        dom.content(node, jrccpNpuRows(data).map(function(row) {
-            return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]]));
-        }));
-    }
-    node._jrccpNpuPending=callJrccpNpuSummary().then(show).catch(function() {
-        show(null);
-    }).finally(function() { node._jrccpNpuPending=null; });
-    return node._jrccpNpuPending;
+var jrccpNpuState={last:null,received:0,asked:0,pending:null,error:false};
+function paintJrccpNpu(node){
+    if(!node)return;
+    var st=jrccpNpuState, age=Date.now()-st.received;
+    var stale=!!st.last&&(st.error||age<0||age>120000);
+    var rows=jrccpNpuRows(st.last).map(function(row){return kv(row[0],E('span',{'class':'vt-tn'},[row[1]]));});
+    if(stale)rows.push(kv('NPU 数据',E('span',{'class':'vt-hint'},['上次有效值（未能及时刷新）'])));
+    if(!st.last&&st.error)rows.push(kv('NPU 数据',E('span',{'class':'vt-hint'},['读取失败，等待重试'])));
+    node.setAttribute('data-npu-state',stale?'stale':st.last?'current':st.error?'error':'pending');
+    dom.content(node,rows);
+}
+function refreshJrccpNpu(node,visibleResume){
+    if(!node)return Promise.resolve();
+    var st=jrccpNpuState;
+    paintJrccpNpu(node);
+    if(document.hidden)return Promise.resolve();
+    if(st.pending)return st.pending.then(function(){paintJrccpNpu(node);});
+    var now=Date.now(),age=now-st.asked;
+    if(st.asked&&age>=0&&age<(visibleResume?60000:5000))return Promise.resolve();
+    st.asked=now;
+    st.pending=callJrccpNpuSummary().then(function(data){
+        if(!jrccpNpuRows(data).some(function(row){return row[1]!=='未知';}))throw new Error('empty or invalid NPU summary');
+        st.last=data;st.received=Date.now();st.error=false;
+    }).catch(function(err){
+        st.error=true;
+        console.warn('NPU summary RPC:',err&&err.message?err.message:'unavailable');
+    }).finally(function(){st.pending=null;paintJrccpNpu(node);});
+    return st.pending;
 }
 /* JRCCP_NPU_REFRESH_END */
 '''
 s=VIEW.read_text()
 s=replace(s,"var callBoard = rpc.declare({ object: 'system', method: 'board' });",COMMON_JS+VANTAGE_REFRESH+"\nvar callBoard = rpc.declare({ object: 'system', method: 'board' });")
-s=replace(s,"\t\tvar el = this.el;\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });","\t\tvar el = this.el;\n\t\tel.npuSummary = E('dl', {'class':'vt-stats'}, jrccpNpuRows(null).map(function(row) { return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]])); }));\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });")
+s=replace(s,"\t\tvar el = this.el;\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });","\t\tvar el = this.el;\n\t\tel.npuSummary = E('dl', {'class':'vt-stats'}, jrccpNpuRows(jrccpNpuState.last).map(function(row) { return kv(row[0], E('span', {'class':'vt-tn'}, [row[1]])); }));\n\t\tel.sysUptime = E('span', { 'class': 'vt-hint vt-tn' });")
 needle="\t\t\tE('div', { 'class': 'vt-sys-store' }, [ E('span', { 'class': 'vt-label' }, [ _('Storage') ]), el.storage ]),"
 s=replace(s,needle,"\t\t\tE('div', {'class':'vt-sys-store','title':'每60秒读取。BND条目不是NPU利用率。'}, [E('span', {'class':'vt-label'}, ['NPU / PPE']), el.npuSummary]),\n"+needle)
 needle="\t\tpoll.add(L.bind(this.refresh, this), POLL_S);"
-s=replace(s,needle,needle+"\n\t\t/* Separate slow RPC: neither full poll nor fast CPU sampling reads NPU. */\n\t\tpoll.add(function() { return refreshJrccpNpu(self.el && self.el.npuSummary); }, 60);")
+s=replace(s,needle,needle+"\n\t\t/* Separate slow RPC: neither full poll nor fast CPU sampling reads NPU. */\n\t\trefreshJrccpNpu(self.el && self.el.npuSummary);\n\t\tpoll.add(function() { return refreshJrccpNpu(self.el && self.el.npuSummary); }, 60);")
+needle="\t\t\tif (!document.hidden) self.inputAt = Date.now();"
+s=replace(s,needle,"\t\t\tif (!document.hidden) refreshJrccpNpu(self.el && self.el.npuSummary, true);\n"+needle)
 VIEW.write_text(s)
-for file in (INCLUDE,VIEW):
+for file in (INCLUDE,VIEW,NPU_VIEW):
     subprocess.run(['node','--check',str(file)],check=True)
 subprocess.run(['sh','-n',str(BACKEND)],check=True)
-assert ACL.read_bytes() and hashlib.sha256(ACL.read_bytes()).hexdigest()=='c0c7ea5d6a7d53322156960f4f0106b586da3777523061ef40f2fefd55f4819c'
+assert json.loads(ACL.read_text())['luci-app-airoha-npu']['read']=={'ubus':{'luci.airoha_npu':['getStatus','getPpeEntries','getTokenInfo','getFrameEngine']}}
+assert 'write' not in json.loads(ACL.read_text())['luci-app-airoha-npu']
 print('PASS: exact pinned NPU/LuCI/Vantage/PonWrt ABI; read-only summary in standard and Vantage System dashboard, 60s only')

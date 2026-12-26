@@ -49,6 +49,23 @@ cap=json.loads(path('etc/capabilities/adguardhome.json').read_text())
 assert cap=={x:["CAP_NET_BIND_SERVICE","CAP_NET_RAW"] for x in ("bounding","effective","ambient","permitted","inheritable")},cap
 contains('etc/init.d/adguardhome','--web-addr "$lan_ip:8080"','ADGUARD_HOME_DEFAULT_WEB_PORT=8080','procd_set_param respawn 3600 10 3','procd_add_raw_trigger','procd_add_reload_trigger adguardhome')
 assert not (root/'etc/adguardhome/adguardhome.yaml').exists(),'unexpected preconfigured AGH account or private config'
+# Versioned defaults and status helper must be actual installed bytes, not just
+# scripts in the build repository. AGH binary itself is still the official 1.0.3.
+assert any(x.split()==['adguardhome','1.0.3-r2'] for x in manifest.read_text().splitlines())
+source=Path(__file__).resolve().parents[1]/'packages/adguardhome/files'
+for installed,original in [('etc/uci-defaults/zz-jrccp-adguardhome-autostart-r2','jrccp-adguardhome-autostart.defaults'),('usr/libexec/jrccp-agh-web-status','jrccp-agh-web-status')]:
+    f=path(installed,True)
+    assert f.read_bytes()==(source/original).read_bytes(),installed
+    subprocess.run(['sh','-n',str(f)],check=True)
+acl=json.loads(path('usr/share/rpcd/acl.d/luci-app-adguardhome.json').read_text())
+assert acl['luci-app-adguardhome']['read']['file']=={'/usr/bin/AdGuardHome --version':['exec'],'/usr/libexec/jrccp-agh-web-status':['exec']}
+assert acl['luci-app-adguardhome']['write']=={'uci':['adguardhome']}
+contains('www/luci-static/resources/view/adguardhome/config.js','/usr/libexec/jrccp-agh-web-status','仅设备本机回环','尚未确认监听')
+for name in ('S19adguardhome','K89adguardhome'):
+    m=root/'etc/rc.d'/name
+    assert m.is_symlink() and str(m.readlink())=='../init.d/adguardhome',m
+print('PASS actual FIT versioned AGH native boot-link recovery + constrained read-only Web endpoint; retained/real procd runtime uses separate regression')
+
 contains('etc/config/ttyd',"option enable '1'","option port '7681'","option interface '@lan'","option check_origin '1'","option command '/bin/login'")
 contains('etc/init.d/ttyd','network_get_device device','explicit local interface required','ttyd_interface_trigger')
 for n in ('usr/bin/AdGuardHome','usr/bin/ttyd','usr/bin/dae','usr/libexec/jrccp-proxy-stop-helper'): elf(n)

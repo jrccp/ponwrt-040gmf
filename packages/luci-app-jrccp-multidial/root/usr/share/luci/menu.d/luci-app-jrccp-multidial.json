@@ -1,15 +1,22 @@
 {
   "admin/network/jrccp-multidial": {
-    "title": "JRCCP 多线多拨",
+    "title": "JRCCP 多拨与负载均衡",
     "order": 85,
     "action": {
-      "type": "view",
-      "path": "jrccp-multidial/index"
+      "type": "firstchild"
     },
     "depends": {
       "acl": [
         "luci-app-jrccp-multidial"
       ]
+    }
+  },
+  "admin/network/jrccp-multidial/overview": {
+    "title": "多拨与负载均衡",
+    "order": 1,
+    "action": {
+      "type": "view",
+      "path": "jrccp-multidial/index"
     }
   }
 }

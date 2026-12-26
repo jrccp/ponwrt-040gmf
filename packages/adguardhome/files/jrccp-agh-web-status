@@ -1,0 +1,64 @@
+#!/bin/sh
+# Fixed, read-only frontend helper. Never return YAML, credentials, or DNS data.
+[ "$#" -eq 0 ] || exit 1
+ipv4() {
+    case "$1" in ''|*[!0-9.]*) return 1;; esac
+    printf '%s\n' "$1" | awk -F. 'NF==4 {for(i=1;i<=4;i++)if($i!~/^[0-9]+$/||length($i)>3||$i>255)exit 1;ok=1} END {if(!ok)exit 1}'
+}
+valid_addr() {
+    local addr="$1"
+    case "$addr" in
+        \[*\]:*) host="${addr%]:*}";host="${host#\[}";port="${addr##*:}"
+            case "$host" in ''|*[!0-9A-Fa-f:.]*) return 1;; esac
+            case "$host" in *:*) ;; *) return 1;; esac ;;
+        *:*) host="${addr%:*}";port="${addr##*:}";ipv4 "$host" || return 1 ;;
+        *) return 1 ;;
+    esac
+    case "$port" in ''|*[!0-9]*) return 1;; esac
+    [ "${#port}" -le 5 ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]
+}
+cfg="$(uci -q get adguardhome.config.config_file)"; [ -n "$cfg" ] || cfg=/etc/adguardhome/adguardhome.yaml
+legacy="$(uci -q get adguardhome.config.config)"; [ -z "$legacy" ] || cfg="$legacy"
+lan_ip=""
+. /lib/functions/network.sh
+network_get_ipaddr lan_ip lan >/dev/null 2>&1 || lan_ip=""
+ipv4 "$lan_ip" || lan_ip=""
+address=""; source=unknown; listening=false; observed_listener=""
+if [ -f "$cfg" ] && [ -r "$cfg" ]; then
+    # Only accept the single canonical top-level http.address emitted by AGH.
+    # Do not guess old/ambiguous/malformed YAML or leak unrelated keys.
+    address="$(awk '
+        /^[^[:space:]#]/ { active=($0 ~ /^http:[[:space:]]*$/); if(active) blocks++; next }
+        active && /^  address:[[:space:]]*/ {
+            n++; v=$0; sub(/^  address:[[:space:]]*/, "",v); sub(/[[:space:]]*$/, "",v)
+            q=substr(v,1,1)
+            if((q=="\"" || q==sprintf("%c",39)) && substr(v,length(v),1)==q) v=substr(v,2,length(v)-2)
+        }
+        END {if(blocks==1 && n==1)print v; else exit 1}
+    ' "$cfg" 2>/dev/null)" || address=""
+    source=config
+elif [ ! -e "$cfg" ] && [ -n "$lan_ip" ]; then
+    address="$lan_ip:8080";source=wizard
+fi
+if valid_addr "$address"; then
+    # Confirm matching TCP LISTEN by exact executable, not any listener on port.
+    # If netstat lacks PID data or the jail hides it, report unverified config.
+    plain="$host:$port"
+    # Go may use a TCP6 wildcard socket for a configured IPv4 wildcard.
+    # Report that observed literal separately; never infer IPv4 reachability.
+    pids="$(netstat -lntp 2>/dev/null | awk -v a="$address" -v b="$plain" -v h="$host" -v port="$port" '
+        $1 ~ /^tcp/ && $6=="LISTEN" && $7 ~ /^[0-9]+\/AdGuardHome$/ {
+            split($7,p,"/")
+            if($4==a || $4==b) print p[1] ":match"
+            else if(h=="0.0.0.0" && $1=="tcp6" && $4==":::" port) print p[1] ":tcp6"
+        }')"
+    for candidate in $pids; do
+        pid="${candidate%:*}";kind="${candidate##*:}"
+        case "$pid" in ''|*[!0-9]*) continue ;; esac
+        [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = /usr/bin/AdGuardHome ] || continue
+        case "$kind" in match) listening=true;; tcp6) observed_listener=":::$port";; esac
+    done
+else
+    address="";source=unknown
+fi
+printf '{"address":"%s","source":"%s","lan_ip":"%s","listening":%s,"observed_listener":"%s"}\n' "$address" "$source" "$lan_ip" "$listening" "$observed_listener"

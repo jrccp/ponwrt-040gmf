@@ -22,5 +22,5 @@ assert 'PKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)' in version
 theme=app.parent/'luci-theme-vantage/Makefile'
 assert 'PKG_VERSION:=1.4.1\nPKG_RELEASE:=1\n' in theme.read_text()
 backend.write_bytes(fixed)
-mf.write_text(version.replace('PKG_VERSION:=1.4.1\nPKG_RELEASE:=1\n','PKG_VERSION:=1.4.1\nPKG_RELEASE:=2\n',1))
-print('PASS exact upstream Vantage 5cd698786d6ea05954f37c52282dac779933b460 backend SHA',AFTER,'app and translation r2; theme remains r1')
+mf.write_text(version.replace('PKG_VERSION:=1.4.1\nPKG_RELEASE:=1\n','PKG_VERSION:=1.4.1\nPKG_RELEASE:=3\n',1))
+print('PASS exact upstream Vantage 5cd698786d6ea05954f37c52282dac779933b460 backend SHA',AFTER,'app and translation r3; theme remains r1')

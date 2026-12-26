@@ -1,0 +1,42 @@
+#!/bin/bash
+# Run only on disposable known clean native-root extracted from previous signed firmware/APK.
+set -euo pipefail
+root=$(realpath "${1:?isolated root required}")
+[[ -x "$root/qemu" && -x "$root/usr/bin/oafd" && -x "$root/sbin/ubusd" ]]
+[[ "$root" != / && -f "$root/etc/config/appfilter" ]]
+mkdir -p "$root/var/run/ubus" "$root/tmp/log"
+# No access to real device or host network; namespace mandatory.
+unshare -Urnmpf -- bash -euo pipefail -s -- "$root" <<'INNER'
+root=$1
+q(){ chroot "$root" /qemu "$@"; }
+rpc(){ q /bin/ubus -s /var/run/ubus/ubus.sock "$@"; }
+cleanup(){ kill ${daemon:-} ${ubusd:-} 2>/dev/null || true; wait ${daemon:-} ${ubusd:-} 2>/dev/null || true; }
+trap cleanup EXIT
+chroot "$root" /qemu /sbin/ubusd -s /var/run/ubus/ubus.sock >"$root/tmp/ubusd.log" 2>&1 & ubusd=$!
+for i in {1..30}; do if rpc list >/dev/null 2>&1; then break; fi; sleep .2; done
+rpc list >/dev/null
+start(){ chroot "$root" /qemu /usr/bin/oafd >"$root/tmp/oafd.log" 2>&1 & daemon=$!; for i in {1..50}; do if rpc list | grep -qx appfilter; then return; fi; sleep .2; done; return 1; }
+get(){ rpc call appfilter get_app_filter_adv; }
+check(){ python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["disable_hnat"]==0 and d["auto_load_engine"]==int(sys.argv[1]) and d["lan_ifname"]==sys.argv[2],d' "$1" "$2"; }
+firewall_before=$(sha256sum "$root/etc/config/firewall" | cut -d" " -f1)
+start
+rpc -v list appfilter
+get | check 0 br-lan
+rpc call appfilter set_app_filter_base '{"enable":1,"work_mode":0,"record_enable":0,"disable_quic":0,"app_filter_mode":0}'
+rpc call appfilter get_app_filter_base | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["enable"]==1 and d["record_enable"]==0'
+rpc call appfilter set_app_filter_base '{"enable":0,"work_mode":0,"record_enable":0,"disable_quic":0,"app_filter_mode":0}'
+rpc call appfilter get_app_filter_base | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["enable"]==0 and d["record_enable"]==0'
+rpc call appfilter set_app_filter_adv '{"lan_ifname":"br-test","disable_hnat":0,"auto_load_engine":1}'
+get | check 1 br-test
+rpc call appfilter class_list | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)["class_list"],list)'
+# Revert autoload before restart: test persistence without inserting a module.
+rpc call appfilter set_app_filter_adv '{"lan_ifname":"br-lab","disable_hnat":0,"auto_load_engine":0}'
+get | check 0 br-lab
+kill "$daemon"; wait "$daemon" || true; unset daemon
+start
+get | check 0 br-lab
+q /sbin/uci -q get appfilter.global.enable | grep -qx 0
+q /sbin/uci -q get appfilter.global.record_enable | grep -qx 0
+[[ $(sha256sum "$root/etc/config/firewall" | cut -d" " -f1) == "$firewall_before" ]]
+printf 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled\n'
+INNER

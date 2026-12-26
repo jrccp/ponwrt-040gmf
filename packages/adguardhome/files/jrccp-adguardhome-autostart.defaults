@@ -1,0 +1,23 @@
+#!/bin/sh
+# Reconcile the explicitly enabled service once after this upgrade/reset.
+# A retained overlay can hide the ROM S19adguardhome/K89adguardhome links.
+# Never turn on a user-disabled service, edit YAML, or alter DNS/firewall.
+main() {
+    local enabled lan_ip init=/etc/init.d/adguardhome
+    enabled="$(uci -q get adguardhome.config.enabled)" || return 0
+    case "$enabled" in 1|on|true|yes|enabled) ;; *) return 0 ;; esac
+    [ -x "$init" ] || return 1
+    "$init" enabled && return 0
+    "$init" enable && "$init" enabled || return 1
+    logger -t adguardhome 'restored native boot links for explicitly enabled service'
+    "$init" running && return 0
+    # S10's uci-defaults may run after procd has already enumerated S19;
+    # register the native boot triggers in this same boot, not only next boot.
+    . /lib/functions/network.sh
+    if network_get_ipaddr lan_ip lan && [ -n "$lan_ip" ]; then
+        "$init" start
+    else
+        "$init" boot
+    fi
+}
+main "$@"
