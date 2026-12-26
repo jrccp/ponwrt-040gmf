@@ -45,3 +45,22 @@ jobs:
       - name: Test real isolated ARM64 persistent rpcd and ubusd sockets
         run: |
           bash scripts/test-openonu-vantage-fd.sh "$RUNNER_TEMP/vantage-proof/root"
+      - name: Prove persistent ucode VM official stub replay on exact target ucode
+        run: |
+          set -Eeuo pipefail
+          root="$RUNNER_TEMP/vantage-proof/root"
+          test -x "$root/usr/bin/ucode"
+          test -d "$root/usr/lib/ucode"
+          fixture="$RUNNER_TEMP/vantage-ucode"
+          mkdir -p "$fixture/bin" "$fixture/lib"
+          ln -s "$root/usr/lib/ucode" "$fixture/lib/ucode"
+          cat > "$fixture/bin/ucode" <<EOF
+          #!/bin/sh
+          exec /usr/bin/qemu-aarch64-static -L "$root" "$root/usr/bin/ucode" "\$@"
+          EOF
+          chmod 0755 "$fixture/bin/ucode"
+          git init -q "$RUNNER_TEMP/pinned-vantage"
+          git -C "$RUNNER_TEMP/pinned-vantage" fetch --depth 1 https://github.com/anothaDev/luci-theme-vantage.git 94995f023d6551c921c34f977f588779fd4d7dde
+          git -C "$RUNNER_TEMP/pinned-vantage" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/pinned-vantage" rev-parse HEAD)" = 94995f023d6551c921c34f977f588779fd4d7dde
+          python3 scripts/test-openonu-vantage-persistent.py "$RUNNER_TEMP/pinned-vantage" "$root/usr/share/rpcd/ucode/luci.vantage" "$fixture/bin/ucode"
