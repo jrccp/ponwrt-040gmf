@@ -59,7 +59,7 @@ jobs:
         id: selection
         run: |
           set -Eeuo pipefail
-          jq -e '.revision==8 and .baseline_commit=="f9e38329d15b6a8dfac934b938e63ae8c85e6929" and .complete_integration==true and .native_preflight_required==true and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
+          jq -e '.revision==9 and .baseline_commit=="f9e38329d15b6a8dfac934b938e63ae8c85e6929" and .complete_integration==true and .native_preflight_required==true and (has("resume_tree_key")|not)' docs/ponwrt-build-request.json
           sha256sum -c docs/ponwrt-r4-source.sha256
           # No previous-firmware cache is authorized.
           echo 'resume=false' >> "$GITHUB_OUTPUT"
@@ -344,9 +344,17 @@ jobs:
           rm -f openwrt/tmp/info/.scan-packageinfo.stamp openwrt/tmp/.packageinfo
           ls -lR openwrt/package/wood | head -60
 
+      - name: Provision pinned Node and npm for native Chromium preflight
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+
       - name: Preflight actual Chromium NPU dashboard source before full compile
         run: |
           set -Eeuo pipefail
+          node --version
+          npm --version
           npm install --prefix "$RUNNER_TEMP/npu-browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1 @sparticuz/chromium@158.0.1
           NODE_PATH="$RUNNER_TEMP/npu-browser/node_modules" NPU_CHROMIUM_MODULE="$RUNNER_TEMP/npu-browser/node_modules/@sparticuz/chromium/build/index.js" node scripts/test-ponwrt-npu-browser.cjs openwrt
           touch "$RUNNER_TEMP/jrccp-r4-npu-browser.pass"

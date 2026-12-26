@@ -1,7 +1,7 @@
 {
-  "revision": 8,
+  "revision": 9,
   "baseline_commit": "f9e38329d15b6a8dfac934b938e63ae8c85e6929",
   "complete_integration": true,
   "native_preflight_required": true,
-  "scope": "PonWrt 040MF R4 source integration; native AGH/OAF and Chromium preflight mandatory before full make; physical verification after complete candidate; no formal release automatically"
+  "scope": "PonWrt 040MF R4 runner Node/npm preflight repair; native AGH/OAF and Chromium preflight mandatory before full make; physical verification after complete candidate; no formal release automatically"
 }
