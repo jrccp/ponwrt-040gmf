@@ -1,0 +1,87 @@
+name: PonWrt R4 · exact completed candidate native final only
+
+on:
+  push:
+    branches: [040gmf-r77-r4-native-final-20261227]
+    paths: ['docs/ponwrt-r4-native-final-request.json']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  native_final:
+    if: github.ref == 'refs/heads/040gmf-r77-r4-native-final-20261227'
+    name: Mandatory independent true ARM64 AGH and OAF runtime gate on exact run51976187907 FIT
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Verify untouched exact builder source, original job and artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD^)" = c177fb756f94de52980908b7fc39c800be0753a3
+          printf '%s\n' '.github/workflows/ponwrt-r4-exact-native-final.yml' 'docs/ponwrt-r4-native-final-request.json' | LC_ALL=C sort > "$RUNNER_TEMP/allowed.txt"
+          git diff --name-only HEAD^ HEAD | LC_ALL=C sort | diff -u "$RUNNER_TEMP/allowed.txt" -
+          sha256sum -c docs/ponwrt-r4-source.sha256
+          jq -e '.source_run==51976187907 and .source_job==160771062574 and .source_commit=="c177fb756f94de52980908b7fc39c800be0753a3" and .artifact_id==17932127102 and .artifact_zip_sha256=="03d621bc42bbd408f55417f729fd896b33d0ebe6c8627d3683dbd7d7f3ee3c95" and .artifact_size==52516508 and .itb_filename=="ponwrt-airoha-an7583-nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb" and .itb_sha256=="fc2338c29a3354163784b4a6b1c59f30c01403ad9e99562cf68282dc5716f807"' docs/ponwrt-r4-native-final-request.json
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip python3 jq
+          gh api repos/jrccp/ponwrt-040gmf/actions/runs/51976187907 > "$RUNNER_TEMP/original-run.json"
+          jq -e '.id==51976187907 and .head_sha=="c177fb756f94de52980908b7fc39c800be0753a3" and .head_branch=="040gmf-r77-r4-20261226" and .status=="completed" and .conclusion=="success"' "$RUNNER_TEMP/original-run.json"
+          gh api 'repos/jrccp/ponwrt-040gmf/actions/runs/51976187907/jobs?per_page=100' > "$RUNNER_TEMP/original-jobs.json"
+          jq -e 'any(.jobs[]; .id==160771062574 and .conclusion=="success")' "$RUNNER_TEMP/original-jobs.json"
+          gh api repos/jrccp/ponwrt-040gmf/actions/artifacts/17932127102 > "$RUNNER_TEMP/original-artifact.json"
+          jq -e '.id==17932127102 and .workflow_run.id==51976187907 and .workflow_run.head_sha=="c177fb756f94de52980908b7fc39c800be0753a3" and .name=="ponwrt-r77-complete-r4-candidate-firmware" and .size_in_bytes==52516508 and .digest=="sha256:03d621bc42bbd408f55417f729fd896b33d0ebe6c8627d3683dbd7d7f3ee3c95" and .expired==false' "$RUNNER_TEMP/original-artifact.json"
+          gh api repos/jrccp/ponwrt-040gmf/actions/artifacts/17932127102/zip > "$RUNNER_TEMP/candidate.zip"
+          test "$(stat -c %s "$RUNNER_TEMP/candidate.zip")" = 52516508
+          printf '%s  %s\n' 03d621bc42bbd408f55417f729fd896b33d0ebe6c8627d3683dbd7d7f3ee3c95 "$RUNNER_TEMP/candidate.zip" | sha256sum -c
+          unzip -tq "$RUNNER_TEMP/candidate.zip"
+          mkdir -p native-final/firmware
+          python3 - <<'EXACT_ZIP'
+          import zipfile,os,stat,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'candidate.zip'
+          with zipfile.ZipFile(p) as z:
+              inf=z.infolist()
+              assert len(inf)==2 and set(x.filename for x in inf)=={'SHA256SUMS.txt','ponwrt-airoha-an7583-nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb'}
+              assert all(not x.is_dir() and not stat.S_ISLNK(x.external_attr>>16) for x in inf)
+              z.extractall('native-final/firmware')
+          EXACT_ZIP
+          (cd native-final/firmware && sha256sum -c SHA256SUMS.txt)
+          printf '%s  %s\n' fc2338c29a3354163784b4a6b1c59f30c01403ad9e99562cf68282dc5716f807 "native-final/firmware/ponwrt-airoha-an7583-nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb" | sha256sum -c
+          cp docs/ponwrt-r4-native-final-request.json native-final/firmware/EXACT-SOURCE-RUN.json
+      - name: Verify exact firmware SHA and actual native AGH startup and OAF RPC
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          sha256sum -c docs/ponwrt-r4-source.sha256
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends u-boot-tools squashfs-tools iproute2 curl python3
+          (cd native-final/firmware && sha256sum -c SHA256SUMS.txt)
+          mapfile -t images < <(find native-final/firmware -type f -name '*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb')
+          test "${#images[@]}" = 1
+          itb="${images[0]}"
+          tmp="$RUNNER_TEMP/ponwrt-final-agh-arm64"
+          mkdir -p "$tmp"
+          dumpimage -l "$itb" | tee "$tmp/fit.txt"
+          index="$(python3 scripts/ponwrt-fit-index.py "$tmp/fit.txt" rootfs)"
+          dumpimage -T flat_dt -p "$index" -o "$tmp/rootfs.squashfs" "$itb"
+          sudo unsquashfs -strict-errors -no-progress -d "$tmp/rootfs" "$tmp/rootfs.squashfs"
+          bash scripts/test-ponwrt-agh-native.sh "$tmp/rootfs" | tee native-final/firmware/AGH-ARM64-FINAL.txt
+          grep -F 'PASS real native procd/ujail' native-final/firmware/AGH-ARM64-FINAL.txt
+          sudo bash scripts/prepare-native-root.sh "$tmp/rootfs" "$tmp/oaf-rpc-root"
+          sudo bash scripts/native-rpc-gate.sh "$tmp/oaf-rpc-root" | tee native-final/firmware/OAF-ARM64-FINAL.txt
+          grep -F 'PASS true ARM64 native ubusd peer identity and socket handshake' native-final/firmware/OAF-ARM64-FINAL.txt
+          grep -F 'PASS real OAF daemon + ubus save/readback/restart + filtering/record disabled' native-final/firmware/OAF-ARM64-FINAL.txt
+          (cd native-final/firmware && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-r77-complete-r4-native-verified-firmware
+          path: native-final/firmware/
+          if-no-files-found: error
+          retention-days: 7

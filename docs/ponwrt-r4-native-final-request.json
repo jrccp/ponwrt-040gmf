@@ -1,0 +1,11 @@
+{
+  "source_run": 51976187907,
+  "source_job": 160771062574,
+  "source_commit": "c177fb756f94de52980908b7fc39c800be0753a3",
+  "artifact_id": 17932127102,
+  "artifact_zip_sha256": "03d621bc42bbd408f55417f729fd896b33d0ebe6c8627d3683dbd7d7f3ee3c95",
+  "artifact_size": 52516508,
+  "itb_filename": "ponwrt-airoha-an7583-nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb",
+  "itb_sha256": "fc2338c29a3354163784b4a6b1c59f30c01403ad9e99562cf68282dc5716f807",
+  "scope": "Independent mandatory runtime gate on exact original R4 candidate; no recompilation or release"
+}
