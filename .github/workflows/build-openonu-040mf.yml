@@ -34,7 +34,7 @@ env:
 
 jobs:
   stage1:
-    if: github.ref == 'refs/heads/040mf-openonu-r2-20261226' && !contains(github.event.head_commit.message, '[reaudit-51866370922]')
+    if: github.ref == 'refs/heads/040mf-openonu-r2-20261226' && !contains(github.event.head_commit.message, '[reaudit-51866370922]') && !contains(github.event.head_commit.message, '[vantage-fix-51866370922]')
     name: 第 1 段：准备 + 编译
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -161,6 +161,7 @@ jobs:
             [ "$want" = "$got" ] || { echo "软件源 $name 提交不对"; exit 1; }
           done < feeds.conf
           python3 scripts/patch-feeds.py --strict
+          python3 ../scripts/prepare-openonu-vantage-fix.py .
           ./scripts/feeds update -i
           ./scripts/feeds install -a
           # All OpenONU upstream PON packages remain untouched; package versions differ from PonWrt.
@@ -431,7 +432,7 @@ jobs:
           from pathlib import Path
           import re
           s=Path('tmp/.packageinfo').read_text()
-          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r1')]:
+          for name,path,version in [('dae','package/wood/dae/Makefile','2026.12.15-r1'),('luci-app-daede','package/wood/luci-app-daede/Makefile','1.18.0-r1'),('luci-app-usbip-control','package/wood/luci-app-usbip-control/Makefile','0.3.0-r1'),('adguardhome','package/wood/adguardhome/Makefile','1.0.3-r1'),('luci-app-jrccp-multidial','package/wood/luci-app-jrccp-multidial/Makefile','0.1.0-r2'),('luci-theme-argon','package/wood/luci-theme-argon/Makefile','3.2.3-r20261222'),('luci-theme-vantage','package/feeds/vantage/luci-theme-vantage/Makefile','1.4.1-r1'),('luci-app-vantage','package/feeds/vantage/luci-app-vantage/Makefile','1.4.1-r2')]:
               assert len(re.findall(r'(?m)^Package: '+re.escape(name)+r'$',s))==1,(name,'duplicate/missing recipe')
               marker='Source-Makefile: '+path+'\n'
               assert s.count(marker)==1,(name,path,'wrong recipe source')
@@ -713,7 +714,7 @@ jobs:
   stage3:
     name: 第 3 段：编完、瘦身、自检、上传
     needs: [stage1, stage2]
-    if: always() && github.ref == 'refs/heads/040mf-openonu-r2-20261226' && ((needs.stage1.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')) || (contains(github.event.head_commit.message, '[reaudit-51866370922]') && needs.stage1.result == 'skipped' && needs.stage2.result == 'skipped'))
+    if: always() && github.ref == 'refs/heads/040mf-openonu-r2-20261226' && ((needs.stage1.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped')) || ((contains(github.event.head_commit.message, '[reaudit-51866370922]') || contains(github.event.head_commit.message, '[vantage-fix-51866370922]')) && needs.stage1.result == 'skipped' && needs.stage2.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
@@ -725,9 +726,16 @@ jobs:
       - name: Verify candidate provenance (fresh build or exact audit-only cache)
         env:
           REAUDIT: ${{ contains(github.event.head_commit.message, '[reaudit-51866370922]') }}
+          VANTAGE_FIX: ${{ contains(github.event.head_commit.message, '[vantage-fix-51866370922]') }}
         run: |
           set -Eeuo pipefail
-          if [ "$REAUDIT" = true ]; then
+          if [ "$VANTAGE_FIX" = true ]; then
+            compiled=e8ed77cf66c851c915b1a103a6f5359c5d95e35d
+            test "$(git rev-parse HEAD^)" = '92bd7472ca7f7c5e06d6a56b30a2e44ec1aa0301'
+            test "$(git rev-parse HEAD^^^^)" = "$compiled"
+            test "$(git diff --name-only "$compiled" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/build-openonu-040mf.yml scripts/audit-openonu-management.py scripts/test-openonu-runtime-smoke.py scripts/audit-openonu-pon-targets.py scripts/prepare-openonu-vantage-fix.py scripts/test-openonu-vantage-persistent.py scripts/test-openonu-vantage-fd.sh | LC_ALL=C sort)"
+            printf '%s\n' "base_compiled_commit=$compiled" "incremental_vantage_commit=$(git rev-parse HEAD)" "cache_key=openonu-btf-npu-tree-51866370922-1-s1" "source_run=51866370922" "mode=exact-cache-vantage-only-incremental-rebuild" > FORMAL-REAUDIT.txt
+          elif [ "$REAUDIT" = true ]; then
             compiled=e8ed77cf66c851c915b1a103a6f5359c5d95e35d
             test "$(git rev-parse HEAD^)" = '2f20da8aa59a3fe8f81059ecbf77eaad62951026'
             test "$(git rev-parse HEAD^^)" = '8de4f26c9e6644a499ed7f1f345d15be2300d8f2'
@@ -764,7 +772,7 @@ jobs:
             libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
             libtool libyaml-dev lld llvm dwarves libdw-dev libgnutls28-dev uuid-dev ninja-build p7zip-full patch pkgconf \
             python3 python3-docutils python3-pip python3-ply python3-pyelftools nodejs \
-            qemu-utils qemu-user u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
+            qemu-utils qemu-user qemu-user-static u-boot-tools re2c rsync scons squashfs-tools subversion swig texinfo \
             uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
           # daed 的 eBPF 用宿主机 clang 编（见 configs/040gmf-dae.config）
           clang --version | head -n1
@@ -784,7 +792,7 @@ jobs:
             FORMAL-EXCLUDED-PACKAGES.txt
             FORMAL-DEFCONFIG.txt
             FORMAL-PACKAGEINFO.txt
-          key: ${{ contains(github.event.head_commit.message, '[reaudit-51866370922]') && 'openonu-btf-npu-tree-51866370922-1-s1' || needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
+          key: ${{ (contains(github.event.head_commit.message, '[reaudit-51866370922]') || contains(github.event.head_commit.message, '[vantage-fix-51866370922]')) && 'openonu-btf-npu-tree-51866370922-1-s1' || needs.stage2.outputs.tree_key || needs.stage1.outputs.tree_key }}
           fail-on-cache-miss: true
 
       - name: 看一下取出来的目录
@@ -813,8 +821,8 @@ jobs:
           find dl -exec touch -h -d '2000-01-01 00:00:00' {} +
           du -sh dl
 
-      - name: Verify exact cached compile inputs on audit-only run
-        if: contains(github.event.head_commit.message, '[reaudit-51866370922]')
+      - name: Verify exact cached compile inputs on audit-only or Vantage-only run
+        if: contains(github.event.head_commit.message, '[reaudit-51866370922]') || contains(github.event.head_commit.message, '[vantage-fix-51866370922]')
         run: |
           set -Eeuo pipefail
           test "$(git -C openwrt rev-parse HEAD)" = "$OPENONU_COMMIT"
@@ -824,10 +832,55 @@ jobs:
             '028a74976554bf198ec246fe59846c55577af87ca838942ab6508e2c77880988  FORMAL-OPTIONAL-PACKAGES.txt' \
             '3b7a76d75091c21cd3a9380133bd4809577a2cb80c05f1142396b88961948410  FORMAL-EXCLUDED-PACKAGES.txt' | sha256sum -c
           test -s openwrt/bin/targets/airoha/an7583/openonu-snapshot-r0-3382c1d-airoha-an7583-nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb
-          echo 'PASS exact prior compile cache inputs; no compile step' >> FORMAL-REAUDIT.txt
+          echo 'PASS exact prior compile cache inputs' >> FORMAL-REAUDIT.txt
+
+      - name: Exact Vantage-only backport and incremental signed image rebuild
+        if: contains(github.event.head_commit.message, '[vantage-fix-51866370922]')
+        run: |
+          set -Eeuo pipefail
+          cd openwrt
+          shopt -s nullglob
+          out=bin/targets/airoha/an7583
+          prior=("$out"/*nokia_xg-040g-mf-ubi-squashfs-sysupgrade.itb)
+          man=("$out"/*.manifest)
+          test "${#prior[@]}" -eq 1 && test "${#man[@]}" -eq 1
+          printf '%s  %s\n' f1c66bd0fafab864dde2bf3cb2ff60df860fda04110b1486eabade0201541244 "${prior[0]}" | sha256sum -c
+          printf '%s  %s\n' dc14f952af6a3a08a823b96fa1997f846c5ae40415b1bce947944e47b1adf770 "${man[0]}" | sha256sum -c
+          cp "${man[0]}" ../VANTAGE-BASE-MANIFEST.txt
+          cp .config "$RUNNER_TEMP/vantage-prior.config"
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > ../VANTAGE-BASE-APK.txt
+          test "$(wc -l < ../VANTAGE-BASE-APK.txt)" -eq 454
+          make package/feeds/vantage/luci-app-vantage/clean V=s
+          python3 ../scripts/prepare-openonu-vantage-fix.py . | tee ../FORMAL-VANTAGE-FIX.txt
+          # Remove only exact superseded Vantage app/translation APKs and old image;
+          # retaining the old kernel, toolchain, ABI and all other package artifacts.
+          find bin -type f \( -name 'luci-app-vantage-1.4.1-r1.apk' -o -name 'luci-i18n-vantage-zh-cn-1.4.1-r1.apk' \) -delete
+          rm "${prior[0]}" "${man[0]}"
+          make package/feeds/vantage/luci-app-vantage/compile -j2 V=s
+          make -j"$(($(nproc) + 1))" 2>&1 | tee ../make-output.txt
+          cmp .config "$RUNNER_TEMP/vantage-prior.config"
+          cp tmp/.packageinfo ../FORMAL-PACKAGEINFO.txt
+          find bin -type f -name '*.apk' -print0 | sort -z | xargs -0 sha256sum > ../VANTAGE-FINAL-APK.txt
+          python3 - <<'VANTAGE_APK_DIFF'
+          from pathlib import Path
+          import re
+          def parse(name):
+              return {p:h for h,p in (x.split('  ',1) for x in Path(name).read_text().splitlines())}
+          a,b=map(parse,('../VANTAGE-BASE-APK.txt','../VANTAGE-FINAL-APK.txt'))
+          assert len(a)==len(b)==454,(len(a),len(b))
+          pattern=r'/(luci-app-vantage|luci-i18n-vantage-zh-cn)-1\.4\.1-r([12])\.apk$'
+          old={p:h for p,h in a.items() if re.search(pattern,p)}
+          new={p:h for p,h in b.items() if re.search(pattern,p)}
+          assert len(old)==len(new)==2,(old,new)
+          assert all(p.endswith('-r1.apk') for p in old) and all(p.endswith('-r2.apk') for p in new),(old,new)
+          assert {p:h for p,h in a.items() if p not in old}=={p:h for p,h in b.items() if p not in new},'non-Vantage APK changed'
+          print('PASS 452 other signed APK files byte-identical; only Vantage app and Chinese translation replaced')
+          Path('../FORMAL-VANTAGE-FIX.txt').open('a').write('PASS 452 other signed APK files byte-identical; only Vantage app and Chinese translation replaced\n')
+          VANTAGE_APK_DIFF
+          printf '%s\n' 'PASS original build .config byte-identical, Vantage-only package rebuild and image' >> ../FORMAL-REAUDIT.txt
 
       - name: 编译（第 3 段：编完）
-        if: ${{ !contains(github.event.head_commit.message, '[reaudit-51866370922]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[reaudit-51866370922]') && !contains(github.event.head_commit.message, '[vantage-fix-51866370922]') }}
         run: |
           cd openwrt
           set +e
@@ -842,6 +895,7 @@ jobs:
       - name: 核心 UBI 审计与同批离线包验收
         env:
           REAUDIT: ${{ contains(github.event.head_commit.message, '[reaudit-51866370922]') }}
+          VANTAGE_FIX: ${{ contains(github.event.head_commit.message, '[vantage-fix-51866370922]') }}
         run: |
           set -Eeuo pipefail
           trap 'rc=$?; echo "::error::Final image gate line ${LINENO}, exit ${rc}: ${BASH_COMMAND}"; exit "$rc"' ERR
@@ -946,7 +1000,7 @@ jobs:
           grep -E '^c.*[[:space:]]squashfs-root/dev/console$' "$RUNNER_TEMP/040-console.txt"
           unsquashfs -strict-errors -no-xattrs -excludes -d "$RUNNER_TEMP/040-rootfs" "$RUNNER_TEMP/040-rootfs.squashfs" dev/console
           root="$RUNNER_TEMP/040-rootfs"
-          if [ "$REAUDIT" = true ]; then
+          if [ "$REAUDIT" = true ] || [ "$VANTAGE_FIX" = true ]; then
             for component in kernel fdt; do
               index="$(awk -v c="$component" '$1=="Image" && $3=="("c"-1)" {print $2}' ../CORE-FIT.txt)"
               case "$component" in kernel) test "$index" = 0;; fdt) test "$index" = 1;; esac
@@ -954,8 +1008,23 @@ jobs:
             done
             printf '%s  %s\n' df9d2233da47d5f1bd9304da8814df5559b328ba "$RUNNER_TEMP/prior-kernel" | sha1sum -c
             printf '%s  %s\n' 510eaa0d4281d4cae6700571e5305ea051d3e3fd "$RUNNER_TEMP/prior-fdt" | sha1sum -c
-            printf '%s  %s\n' f20c78a2c11330ad4329aadbb67d4f590345b290 "$RUNNER_TEMP/040-rootfs.squashfs" | sha1sum -c
-            printf '%s\n' 'PASS byte-exact previous FIT components and manifest from run 51866370922' >> ../FORMAL-REAUDIT.txt
+            if [ "$REAUDIT" = true ]; then
+              printf '%s  %s\n' f20c78a2c11330ad4329aadbb67d4f590345b290 "$RUNNER_TEMP/040-rootfs.squashfs" | sha1sum -c
+              printf '%s\n' 'PASS byte-exact previous FIT components and manifest from run 51866370922' >> ../FORMAL-REAUDIT.txt
+            else
+              test "$(sha1sum "$RUNNER_TEMP/040-rootfs.squashfs" | awk '{print $1}')" != f20c78a2c11330ad4329aadbb67d4f590345b290
+              printf '%s\n' 'PASS original kernel and FDT byte-identical, updated Vantage rootfs changed as required' >> ../FORMAL-REAUDIT.txt
+              python3 - <<'VANTAGE_MANIFEST_DIFF'
+          from pathlib import Path
+          def manifest(f):
+              return dict(x.split(' - ',1) for x in Path(f).read_text().splitlines() if x.strip())
+          old,new=map(manifest,('../VANTAGE-BASE-MANIFEST.txt','../FIT-BUILD-MANIFEST.txt'))
+          assert old.keys()==new.keys()
+          changes={p:(v,new[p]) for p,v in old.items() if v!=new[p]}
+          assert changes=={'luci-app-vantage':('1.4.1-r1','1.4.1-r2'),'luci-i18n-vantage-zh-cn':('1.4.1-r1','1.4.1-r2')},changes
+          print('PASS only Vantage app and Chinese translation manifest changed',changes)
+          VANTAGE_MANIFEST_DIFF
+            fi
           fi
           # Same-build signed optional Honk core and LuCI, verified/extracted before use.
           apk="$PWD/staging_dir/host/bin/apk"
@@ -1299,15 +1368,29 @@ jobs:
           awk '$1=="luci-theme-argon"&&$2=="3.2.3-r20261222"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
           grep -E '^luci-(theme-argon|theme-bootstrap|theme-vantage|app-vantage|i18n-argon-config-zh-cn|i18n-vantage-theme-zh-cn|i18n-vantage-zh-cn) ' ../FORMAL-IMAGE-PACKAGES.txt > ../FORMAL-LUCI-THEMES.txt
           # Vantage is embedded; verify all four actual installed packages and signed same-build payloads.
-          # Verify exact selected versions and actual packaged paths from APK metadata.
+          # Theme remains r1; app and its translation include exact upstream #343 backport r2.
           for pkg in luci-theme-vantage luci-app-vantage luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn; do
-            mapfile -t found < <(find bin -type f -name "$pkg-1.4.1-r1*.apk" | sort)
+            case "$pkg" in luci-app-vantage|luci-i18n-vantage-zh-cn) ver=1.4.1-r2;; *) ver=1.4.1-r1;; esac
+            mapfile -t found < <(find bin -type f -name "$pkg-$ver*.apk" | sort)
             test "${#found[@]}" = 1
+            "$apk" --keys-dir "$root/etc/apk/keys" --no-network verify "${found[0]}"
             "$apk" --keys-dir "$root/etc/apk/keys" --no-network adbdump "${found[0]}" > "$RUNNER_TEMP/$pkg.adbdump"
-            grep -F '1.4.1-r1' "$RUNNER_TEMP/$pkg.adbdump"
-            awk -v p="$pkg" '$1==p && $2=="1.4.1-r1"{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
+            grep -F "$ver" "$RUNNER_TEMP/$pkg.adbdump"
+            awk -v p="$pkg" -v v="$ver" '$1==p && $2==v{ok=1}END{exit !ok}' ../FORMAL-IMAGE-PACKAGES.txt
             sha256sum "${found[0]}" >> ../FORMAL-LUCI-THEMES.txt
           done
+          mapfile -t vantage_app < <(find bin -type f -name 'luci-app-vantage-1.4.1-r2.apk')
+          test "${#vantage_app[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/vantage-r2"
+          "$apk" --keys-dir "$root/etc/apk/keys" --no-network extract --destination "$RUNNER_TEMP/vantage-r2" "${vantage_app[0]}"
+          vplugin=usr/share/rpcd/ucode/luci.vantage
+          printf '%s  %s\n' 21630b1d9b08338bf7e8d6d654ee322941e87af4d610628f9ffad4661be6fd6e "$root/$vplugin" | sha256sum -c
+          cmp "$root/$vplugin" "$RUNNER_TEMP/vantage-r2/$vplugin"
+          cmp "$root/$vplugin" "feeds/vantage/luci-app-vantage/root/$vplugin"
+          cmp "$root/usr/share/rpcd/acl.d/luci-app-vantage.json" "$RUNNER_TEMP/vantage-r2/usr/share/rpcd/acl.d/luci-app-vantage.json"
+          python3 ../scripts/test-openonu-vantage-persistent.py "$PWD/feeds/vantage" "$root/$vplugin" "$ucode_host" | tee -a ../FORMAL-VANTAGE-FIX.txt
+          bash ../scripts/test-openonu-vantage-fd.sh "$root" | tee -a ../FORMAL-VANTAGE-FIX.txt
+          sha256sum "$root/$vplugin" "${vantage_app[0]}" >> ../FORMAL-VANTAGE-FIX.txt
           grep -F 'sysauth.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           grep -F 'footer.ut' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
           grep -F 'vantage.css' "$RUNNER_TEMP/luci-theme-vantage.adbdump"
@@ -1439,6 +1522,10 @@ jobs:
             FORMAL-APK-VERIFY.txt
             FORMAL-KERNEL-ABI.txt
             FORMAL-REAUDIT.txt
+            FORMAL-VANTAGE-FIX.txt
+            VANTAGE-BASE-APK.txt
+            VANTAGE-FINAL-APK.txt
+            VANTAGE-BASE-MANIFEST.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1454,7 +1541,7 @@ jobs:
           cp "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo "$OUT"/version.buildinfo release/build-info/ 2>/dev/null || true
           cp openwrt/.config release/build-info/build.config
           cp openwrt/target/linux/airoha/an7583/base-files/lib/upgrade/platform.sh release/build-info/openonu-native-platform.sh
-          cp docs/openonu-r2-build-contract.md FORMAL-REAUDIT.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
+          cp docs/openonu-r2-build-contract.md FORMAL-REAUDIT.txt FORMAL-VANTAGE-FIX.txt FORMAL-CORE-PACKAGES.txt FORMAL-OPTIONAL-PACKAGES.txt FORMAL-EXCLUDED-PACKAGES.txt FORMAL-DEFCONFIG.txt FORMAL-PACKAGEINFO.txt openwrt/feeds.conf openwrt/OPENONU-NATIVE-UPGRADE.txt geodata-sha256.txt image-content.txt CORE-FIT.txt FIT-SIZE.txt FIT-BUILD-MANIFEST.txt FORMAL-SIZE-OPTIONAL.txt CORE-ELF-SECTIONS.txt CORE-USB-SERDES.txt CORE-USB-WIFI.txt FORMAL-IMAGE-PACKAGES.txt FORMAL-APK-VERIFY.txt FORMAL-KERNEL-ABI.txt FORMAL-ADGUARDHOME.txt FORMAL-USBIP-V4.txt FORMAL-LUCI-THEMES.txt FORMAL-OPENONU-GEODATA.txt FORMAL-OPENONU-RUNTIME-ASSETS.txt FORMAL-OPENONU-WEB.txt FORMAL-OPENONU-BTF.txt FORMAL-OPENONU-UPSTREAM-SUPPLEMENT.txt FORMAL-OPENONU-KERNEL.config release/build-info/
           # 保留同构建 APK 和索引的完整目录结构，覆盖离线安装所需依赖。
           (cd openwrt && find bin -type f \( -name '*.apk' -o -name 'packages.adb' \) -exec cp --parents -t ../release/apk {} +)
           mkdir -p release/apk/geo
