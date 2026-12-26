@@ -4,14 +4,26 @@ set -euo pipefail
 root=$(realpath "${1:?isolated root required}")
 [[ -x "$root/qemu" && -x "$root/usr/bin/oafd" && -x "$root/sbin/ubusd" ]]
 [[ "$root" != / && -f "$root/etc/config/appfilter" ]]
+# The extracted fixture may sit beneath a runner-owned private directory.
+# A mapped root does not have DAC_OVERRIDE over host-owned ancestors.
+# Only copy the already curated fixture into a private root-owned temporary directory;
+# never loosen runner permissions, expose devices or share the host network.
+[[ $(id -u) == 0 ]] || { echo 'OAF native gate needs sudo for a private mapped-root fixture' >&2; exit 1; }
+scratch=$(mktemp -d /tmp/jrccp-oaf-rpc.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+cp -a -- "$root" "$scratch/root"
+root="$scratch/root"
+chown -hR 0:0 "$root"
 mkdir -p "$root/var/run/ubus" "$root/tmp/log"
-# No access to real device or host network; namespace mandatory.
-unshare -Urnmpf -- bash -euo pipefail -s -- "$root" <<'INNER'
+chmod u+rwx "$root" "$root/tmp" "$root/var" "$root/var/run" "$root/var/run/ubus"
+# No access to real device or host network; user/mount/network/PID namespaces mandatory.
+unshare -Urnmpf --kill-child -- bash -euo pipefail -s -- "$root" <<'INNER'
 root=$1
 q(){ chroot "$root" /qemu "$@"; }
 rpc(){ q /bin/ubus -s /var/run/ubus/ubus.sock "$@"; }
 cleanup(){ kill ${daemon:-} ${ubusd:-} 2>/dev/null || true; wait ${daemon:-} ${ubusd:-} 2>/dev/null || true; }
-trap cleanup EXIT
+trap 'rc=$?; cleanup; if (( rc != 0 )); then for log in "$root/tmp/ubusd.log" "$root/tmp/oafd.log"; do if [[ -f "$log" ]]; then printf "\n--- %s ---\n" "$log" >&2; tail -n 80 "$log" >&2; fi; done; fi; exit "$rc"' EXIT
+[[ -w "$root/tmp" && -x "$root" ]] || { echo 'Private fixture inaccessible from mapped root' >&2; exit 1; }
 chroot "$root" /qemu /sbin/ubusd -s /var/run/ubus/ubus.sock >"$root/tmp/ubusd.log" 2>&1 & ubusd=$!
 for i in {1..30}; do if rpc list >/dev/null 2>&1; then break; fi; sleep .2; done
 rpc list >/dev/null
